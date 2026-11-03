@@ -5,7 +5,7 @@ sys.path.insert(0, '/opt/vast-quota-web')
 from flask import Flask, render_template, request, redirect, url_for, abort
 from modules.auth import get_current_user, login_required
 from modules.grouper_client import user_in_grouper_group
-from modules.vast_client import get_quota_for_user, get_scratch_quota, get_all_quotas, get_quota_by_id, get_old_scratch_files
+from modules.vast_client import get_quota_for_user, get_scratch_quota, get_all_quotas, get_quota_by_id, get_scratch_age_summary
 from modules.formatting import format_bytes, calculate_percentage
 import config
 import logging
@@ -39,6 +39,11 @@ if _debug:
 
 logging.basicConfig(level=log_level, format=log_format, handlers=handlers)
 logger = logging.getLogger(__name__)
+
+
+@app.template_filter('filesize')
+def _filesize_filter(n):
+    return format_bytes(n or 0)
 
 
 def _check_admin_access(user):
@@ -260,9 +265,44 @@ def admin_quota_detail(quota_id):
                            back_url='/admin/quotas')
 
 
+# Scratch age summary: the Catalog query takes over a minute (longer than the
+# Apache timeout), so it runs in a background thread and the page polls.
+# Keyed by days. The Catalog itself only refreshes every 30 min.
+import threading
+import time
+_SCRATCH_SUMMARY_TTL = 1800
+_scratch_summary = {}        # days -> {'rows', 'built_at', 'error', 'running', 'started_at'}
+_scratch_summary_lock = threading.Lock()
+
+
+def _build_scratch_summary(days):
+    try:
+        rows, error = get_scratch_age_summary(days), None
+    except Exception as e:
+        logger.error(f"Error building scratch age summary: {e}", exc_info=True)
+        rows, error = None, str(e)
+    with _scratch_summary_lock:
+        entry = _scratch_summary[days]
+        entry.update(running=False, error=error, built_at=time.time())
+        if rows is not None:
+            entry['rows'] = rows
+
+
+def _get_scratch_summary(days, refresh=False):
+    """Return the cache entry for `days`, starting a background build if stale."""
+    with _scratch_summary_lock:
+        entry = _scratch_summary.setdefault(days, {'rows': None, 'built_at': 0,
+                                                   'error': None, 'running': False})
+        stale = refresh or time.time() - entry['built_at'] > _SCRATCH_SUMMARY_TTL
+        if stale and not entry['running']:
+            entry.update(running=True, started_at=time.time())
+            threading.Thread(target=_build_scratch_summary, args=(days,), daemon=True).start()
+        return dict(entry)
+
+
 @app.route('/admin/scratch-files')
 def admin_scratch_files():
-    """Admin view of old scratch files — restricted to admin_group members."""
+    """Admin view: per-user scratch usage split at N days old (by creation time)."""
     current_user = get_current_user()
 
     if not app.debug and not current_user:
@@ -272,50 +312,51 @@ def admin_scratch_files():
         logger.warning(f"User '{current_user}' attempted to access /admin/scratch-files without permission")
         abort(403, "You do not have permission to view this page.")
 
-    # Only query when days param is present; otherwise just show the form.
-    days_param = request.args.get('days', '').strip()
-    files = None
-    days  = None
-    error = None
+    try:
+        days = int(request.args.get('days', '30'))
+        if not (1 <= days <= 365):
+            raise ValueError
+    except ValueError:
+        return render_template('admin_scratch_files.html', current_user=current_user,
+                               debug_mode=app.debug, days=30, rows=None, entry=None,
+                               error="Please enter a number of days between 1 and 365.")
 
-    if days_param:
-        try:
-            days = int(days_param)
-            if not (1 <= days <= 365):
-                raise ValueError
-        except ValueError:
-            error = "Please enter a number of days between 1 and 365."
-            days = None
+    refresh = request.args.get('refresh') == '1'
+    if refresh:
+        logger.info(f"Admin '{current_user}' refreshed scratch age summary ({days}d)")
+    entry = _get_scratch_summary(days, refresh=refresh)
+    rows  = entry['rows']
 
-        if days is not None:
-            try:
-                files = get_old_scratch_files(days)
-                logger.info(f"Admin '{current_user}' queried scratch files older than {days} days — {len(files)} results")
-            except Exception as e:
-                logger.error(f"Error fetching old scratch files: {e}", exc_info=True)
-                error = f"Error fetching files from VAST: {e}"
-                files = []
-
-    # CSV export
-    if request.args.get('export') == 'csv' and files is not None:
+    if request.args.get('export') == 'csv' and rows is not None:
         import csv, io
         from flask import Response
         out = io.StringIO()
-        writer = csv.DictWriter(out, fieldnames=['owner', 'path', 'size_bytes', 'size_human', 'ctime', 'age_days'])
-        writer.writeheader()
-        writer.writerows(files)
+        writer = csv.writer(out)
+        writer.writerow(['owner', f'files_{days}d_plus', f'bytes_{days}d_plus',
+                         f'files_under_{days}d', f'bytes_under_{days}d', 'total_bytes'])
+        for r in rows:
+            writer.writerow([r['owner'], r['old_files'], r['old_bytes'],
+                             r['new_files'], r['new_bytes'], r['total_bytes']])
         return Response(
             out.getvalue(),
             mimetype='text/csv',
-            headers={'Content-Disposition': f'attachment; filename=scratch_old_files_{days}d.csv'}
+            headers={'Content-Disposition': f'attachment; filename=scratch_age_summary_{days}d.csv'}
         )
+
+    totals = None
+    if rows:
+        totals = {k: sum(r[k] for r in rows)
+                  for k in ('old_files', 'old_bytes', 'new_files', 'new_bytes', 'total_bytes')}
 
     return render_template('admin_scratch_files.html',
                            current_user=current_user,
                            debug_mode=app.debug,
                            days=days,
-                           files=files,
-                           error=error)
+                           rows=rows,
+                           totals=totals,
+                           entry=entry,
+                           now=time.time(),
+                           error=entry['error'])
 
 
 @app.route('/health')

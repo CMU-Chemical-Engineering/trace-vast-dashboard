@@ -509,51 +509,152 @@ def get_quota_by_id(quota_id):
         return None
 
 
-def get_old_scratch_files(days=29):
+def _catalog_query(path, filters, fields):
     """
-    Return files in the scratch path whose creation time is older than `days` days.
-    Scans the NFS-mounted filesystem directly — no VAST API involved.
+    Run a VAST Catalog query through the VMS API (bigcatalogconfig/query_data)
+    and yield one dict per row, following `next` links if the server pages.
 
     Args:
-        days: minimum age in days
+        path:    directory to search under (trailing slash added if missing)
+        filters: dict like {'element_type': {'eq': 'FILE'},
+                            'creation_time': {'lt': <epoch ms>}}
+        fields:  list of Catalog column names to return
+    """
+    password = os.environ.get('TRACE_API_PASSWORD')
+    if not password:
+        raise RuntimeError("TRACE_API_PASSWORD env var not set")
+    headers = urllib3.make_headers(
+        basic_auth=f"{config.get('vast', 'username', 'admin')}:{password}")
+    headers['Accept'] = 'application/json'
+
+    # An unpaged query over all of scratch takes ~60 s and can return >100 MB.
+    timeout = urllib3.Timeout(connect=30,
+                              read=config.getint('vast', 'catalog_timeout', 600))
+    pm = urllib3.ProxyManager(proxy_url, cert_reqs='CERT_NONE', timeout=timeout)
+
+    if not path.endswith('/'):
+        path += '/'
+    url = f"https://{config.get('vast', 'address', '10.143.11.203')}/api/bigcatalogconfig/query_data/"
+    params = {
+        'path':      path,
+        'fields':    ','.join(fields),
+        'filters':   json.dumps(filters),
+        'page_size': 100000,
+    }
+    while url:
+        r = pm.request('GET', url, headers=headers, fields=params)
+        if r.status != 200:
+            raise Exception(f"VAST Catalog query failed ({r.status}): {r.data[:300]}")
+        body = json.loads(r.data.decode('utf-8'))
+        cols = body['prop_list']
+        for rec in body['results']:
+            yield dict(zip(cols, rec))
+        url    = body.get('next')  # full URL incl. query string
+        params = None
+
+
+def _cutoff_ms(days):
+    from datetime import datetime, timezone, timedelta
+    return int((datetime.now(tz=timezone.utc) - timedelta(days=days)).timestamp() * 1000)
+
+
+def _owner_resolver():
+    """Return f(row) -> owner name, using Catalog names and falling back to uid lookup."""
+    import pwd as _pwd
+    uid_names = {}
+
+    def resolve(f):
+        owner = f.get('owner_name') or f.get('login_name')
+        if owner:
+            return owner
+        uid = f.get('uid')
+        if uid not in uid_names:
+            try:
+                uid_names[uid] = _pwd.getpwuid(uid).pw_name
+            except (KeyError, TypeError):
+                uid_names[uid] = str(uid)
+        return uid_names[uid]
+    return resolve
+
+
+def get_old_scratch_files(days=30, scratch_path=None):
+    """
+    Return files under the scratch path created more than `days` days ago.
+
+    Uses the VAST Catalog, which records each file's true creation time. NFSv3
+    has no birth time, and st_ctime resets on chmod/chown/rename, so the
+    filesystem can't answer this. The Catalog is built from snapshots (every
+    30 min), so results can lag by up to about an hour; re-check a file on
+    disk before deleting it.
 
     Returns:
         list[dict]: sorted by owner ASC then size DESC, each dict has:
-            owner, path, size_bytes, size_human, ctime, age_days
+            owner, path, size_bytes, size_human, created, age_days
     """
-    import os as _os
-    import pwd as _pwd
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timezone
 
-    scratch_path = config.get('vast', 'scratch_path', '/trace/scratch')
-    cutoff_ts    = (datetime.now(tz=timezone.utc) - timedelta(days=days)).timestamp()
-    now          = datetime.now(tz=timezone.utc)
-
-    rows = []
-    for dirpath, dirnames, filenames in _os.walk(scratch_path):
-        for fname in filenames:
-            fpath = _os.path.join(dirpath, fname)
-            try:
-                st = _os.stat(fpath)
-            except OSError:
-                continue
-            if st.st_ctime > cutoff_ts:
-                continue
-            try:
-                owner = _pwd.getpwuid(st.st_uid).pw_name
-            except KeyError:
-                owner = str(st.st_uid)
-            ctime_dt = datetime.fromtimestamp(st.st_ctime, tz=timezone.utc)
-            rows.append({
-                'owner':      owner,
-                'path':       fpath,
-                'size_bytes': st.st_size,
-                'size_human': format_bytes(st.st_size),
-                'ctime':      ctime_dt.strftime('%Y-%m-%d %H:%M:%S UTC'),
-                'age_days':   (now - ctime_dt).days,
-            })
+    scratch_path = scratch_path or config.get('vast', 'scratch_path', '/trace/scratch')
+    now   = datetime.now(tz=timezone.utc)
+    owner = _owner_resolver()
+    rows  = []
+    for f in _catalog_query(
+            scratch_path,
+            {'element_type': {'eq': 'FILE'}, 'creation_time': {'lt': _cutoff_ms(days)}},
+            ['parent_path', 'name', 'size', 'owner_name', 'login_name', 'uid', 'creation_time']):
+        created = datetime.fromisoformat(f['creation_time'].rstrip('Z')).replace(tzinfo=timezone.utc)
+        size = f.get('size') or 0
+        rows.append({
+            'owner':      owner(f),
+            'path':       f['parent_path'] + f['name'],
+            'size_bytes': size,
+            'size_human': format_bytes(size),
+            'created':    created.strftime('%Y-%m-%d %H:%M:%S UTC'),
+            'age_days':   (now - created).days,
+        })
 
     rows.sort(key=lambda r: (r['owner'].lower(), -r['size_bytes']))
+    return rows
+
+
+def get_scratch_age_summary(days=30, scratch_path=None):
+    """
+    Per-owner totals of scratch files split at `days` days old (by creation time).
+
+    Runs two Catalog queries in parallel (older / newer than the cutoff), each
+    returning only owner and size.
+
+    Returns:
+        list[dict]: sorted by old_bytes DESC, each dict has:
+            owner, old_files, old_bytes, new_files, new_bytes, total_bytes
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    scratch_path = scratch_path or config.get('vast', 'scratch_path', '/trace/scratch')
+    cutoff = _cutoff_ms(days)
+    fields = ['owner_name', 'login_name', 'uid', 'size']
+    owner  = _owner_resolver()
+
+    def tally(op):
+        totals = {}
+        for f in _catalog_query(scratch_path,
+                                {'element_type': {'eq': 'FILE'}, 'creation_time': {op: cutoff}},
+                                fields):
+            t = totals.setdefault(owner(f), [0, 0])
+            t[0] += 1
+            t[1] += f.get('size') or 0
+        return totals
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        old_f, new_f = ex.submit(tally, 'lt'), ex.submit(tally, 'ge')
+        old, new = old_f.result(), new_f.result()
+
+    rows = []
+    for o in set(old) | set(new):
+        of, ob = old.get(o, (0, 0))
+        nf, nb = new.get(o, (0, 0))
+        rows.append({'owner': o, 'old_files': of, 'old_bytes': ob,
+                     'new_files': nf, 'new_bytes': nb, 'total_bytes': ob + nb})
+    rows.sort(key=lambda r: (-r['old_bytes'], r['owner'].lower()))
     return rows
 
 
