@@ -3,7 +3,11 @@
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 D="$REPO/deploy/scratch-purge"
-VER=$(git -C "$REPO" describe --always --dirty 2>/dev/null || date +%Y%m%d)
+# Version = last commit touching the packaged files; "-dirty" only if they have local changes.
+FILES=(scripts/scratch_purge.py tests/test_scratch_purge.py deploy/scratch-purge)
+VER=$(git -C "$REPO" log -1 --format=%h -- "${FILES[@]}" 2>/dev/null || true)
+[ -n "$VER" ] || VER=$(date +%Y%m%d)
+[ -z "$(git -C "$REPO" status --porcelain -- "${FILES[@]}" 2>/dev/null)" ] || VER="$VER-dirty"
 NAME="scratch-purge-$VER"
 STAGE=$(mktemp -d); trap 'rm -rf "$STAGE"' EXIT
 P="$STAGE/$NAME"
