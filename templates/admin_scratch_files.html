@@ -67,6 +67,7 @@
                     <thead class="table-light">
                         <tr>
                             <th>Owner</th>
+                            <th>Group</th>
                             <th class="num">{{ days }}d+ size</th>
                             <th class="num">{{ days }}d+ files</th>
                             <th class="num">&lt; {{ days }}d size</th>
@@ -78,6 +79,7 @@
                         {% for r in rows %}
                         <tr>
                             <td>{{ r.owner }}</td>
+                            <td>{{ r.group or '—' }}</td>
                             <td class="num">{{ r.old_bytes|filesize }}</td>
                             <td class="num text-muted">{{ "{:,}".format(r.old_files) }}</td>
                             <td class="num">{{ r.new_bytes|filesize }}</td>
@@ -88,7 +90,7 @@
                     </tbody>
                     <tfoot>
                         <tr>
-                            <td>Total</td>
+                            <td colspan="2">Total</td>
                             <td class="num">{{ totals.old_bytes|filesize }}</td>
                             <td class="num">{{ "{:,}".format(totals.old_files) }}</td>
                             <td class="num">{{ totals.new_bytes|filesize }}</td>

@@ -332,10 +332,10 @@ def admin_scratch_files():
         from flask import Response
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(['owner', f'files_{days}d_plus', f'bytes_{days}d_plus',
+        writer.writerow(['owner', 'group', f'files_{days}d_plus', f'bytes_{days}d_plus',
                          f'files_under_{days}d', f'bytes_under_{days}d', 'total_bytes'])
         for r in rows:
-            writer.writerow([r['owner'], r['old_files'], r['old_bytes'],
+            writer.writerow([r['owner'], r['group'], r['old_files'], r['old_bytes'],
                              r['new_files'], r['new_bytes'], r['total_bytes']])
         return Response(
             out.getvalue(),

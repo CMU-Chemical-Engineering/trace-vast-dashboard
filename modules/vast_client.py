@@ -616,6 +616,17 @@ def get_old_scratch_files(days=30, scratch_path=None):
     return rows
 
 
+def _trace_group_name(owner):
+    """User's TRACE group(s) from Grouper as a display string ('' if none or on error)."""
+    try:
+        g = get_grouper_group(owner)
+    except Exception:
+        return ''
+    if not g:
+        return ''
+    return ', '.join(g) if isinstance(g, (list, tuple)) else str(g)
+
+
 def get_scratch_age_summary(days=30, scratch_path=None):
     """
     Per-owner totals of scratch files split at `days` days old (by creation time).
@@ -625,7 +636,8 @@ def get_scratch_age_summary(days=30, scratch_path=None):
 
     Returns:
         list[dict]: sorted by old_bytes DESC, each dict has:
-            owner, old_files, old_bytes, new_files, new_bytes, total_bytes
+            owner, group, old_files, old_bytes, new_files, new_bytes, total_bytes
+            (group = the user's TRACE group from Grouper, '' if none)
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -648,11 +660,15 @@ def get_scratch_age_summary(days=30, scratch_path=None):
         old_f, new_f = ex.submit(tally, 'lt'), ex.submit(tally, 'ge')
         old, new = old_f.result(), new_f.result()
 
+    owners = set(old) | set(new)
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        groups = dict(zip(owners, ex.map(_trace_group_name, owners)))
+
     rows = []
-    for o in set(old) | set(new):
+    for o in owners:
         of, ob = old.get(o, (0, 0))
         nf, nb = new.get(o, (0, 0))
-        rows.append({'owner': o, 'old_files': of, 'old_bytes': ob,
+        rows.append({'owner': o, 'group': groups[o], 'old_files': of, 'old_bytes': ob,
                      'new_files': nf, 'new_bytes': nb, 'total_bytes': ob + nb})
     rows.sort(key=lambda r: (-r['old_bytes'], r['owner'].lower()))
     return rows
