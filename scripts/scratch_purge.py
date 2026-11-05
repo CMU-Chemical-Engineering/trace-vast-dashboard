@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""
+Purge scratch files more than N days (default 29) after creation, and email a
+report of what was deleted today and what will be deleted tomorrow.
+
+Creation time comes from the VAST Catalog (VMS API bigcatalogconfig/query_data):
+NFSv3 has no birth time and st_ctime resets on chmod/chown/rename, so the
+filesystem can't answer "how old is this file".
+
+Runs once a day at [purge] run_hour (default 02:00, [report] timezone) from a
+systemd timer. The timer also fires an hour later, because systemd skips 02:00
+on the spring-forward DST day; a run that finds today's run already done exits.
+Each run:
+  1. Query the Catalog for files that will be past max_age_days by the next run.
+  2. Delete files more than max_age_days past creation (unless --dry-run or
+     [purge] delete = false), after re-checking each one on disk.
+  3. Save the report under [purge] state_dir/reports/ and email it (unless
+     [report] email = false): "today" = files this run deleted (or tried to),
+     "tomorrow" = files the next run will delete.
+
+Ages are exact: a file created at T is deleted by the first run after
+T + max_age_days*24h.
+
+Safety checks before each unlink:
+  - every directory from [purge] local_root down is opened with O_NOFOLLOW and
+    the file is checked/unlinked relative to that open directory, so a
+    directory swapped for a symlink (even mid-run) can't steer root elsewhere
+  - it is a regular file (never directories or symlinks)
+  - on-disk st_ctime matches the Catalog ctime within 1 ms; otherwise the file
+    changed or was replaced after the Catalog snapshot, so it is skipped and
+    re-evaluated after the next snapshot
+
+Standalone: stdlib + urllib3 only, so it runs on any NFS client.
+
+Usage:
+    scratch_purge.py --config /etc/scratch-purge/scratch-purge.ini
+    scratch_purge.py --config ... --dry-run --force-report --to rwalsh@andrew.cmu.edu
+    scratch_purge.py --config ... --now 2026-12-31T02:00:00-05:00 --dry-run
+    scratch_purge.py --config ... --dump-catalog rows.json     # query only
+    scratch_purge.py --config ... --catalog-file rows.json     # use saved rows
+
+Config: see deploy/scratch-purge/scratch-purge.ini.example.
+Environment: TRACE_API_PASSWORD (VMS password for [catalog] vms_user).
+"""
+
+import argparse
+import configparser
+import gzip
+import json
+import logging
+import os
+import smtplib
+import stat
+import sys
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone, time as dtime
+from email.message import EmailMessage
+from zoneinfo import ZoneInfo
+
+log = logging.getLogger('scratch_purge')
+
+CATALOG_FIELDS = ['parent_path', 'name', 'size', 'owner_name', 'login_name', 'uid',
+                  'creation_time', 'ctime']
+CTIME_TOLERANCE_S = 0.001   # Catalog times are microsecond-precise, same as NFS stat
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def fmt_bytes(n):
+    n = float(n or 0)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB', 'PB'):
+        if abs(n) < 1000 or unit == 'PB':
+            return f"{n:.2f} {unit}" if unit != 'B' else f"{int(n)} B"
+        n /= 1000
+
+
+def parse_catalog_time(s):
+    """Catalog timestamps are naive ISO strings in UTC."""
+    return datetime.fromisoformat(s.rstrip('Z')).replace(tzinfo=timezone.utc)
+
+
+def printable(path):
+    """Escape control characters so one path is always one line."""
+    return ''.join(c if c.isprintable() or c == ' ' else repr(c)[1:-1] for c in path)
+
+
+_uid_names = {}
+
+
+def uid_name(uid):
+    """Local passwd name for a uid the Catalog couldn't name; the uid itself if unknown."""
+    if uid not in _uid_names:
+        import pwd
+        try:
+            _uid_names[uid] = pwd.getpwuid(uid).pw_name
+        except (KeyError, TypeError):
+            _uid_names[uid] = str(uid)
+    return _uid_names[uid]
+
+
+# ---------------------------------------------------------------------------
+# Catalog
+# ---------------------------------------------------------------------------
+
+def catalog_query(cfg, path, created_before):
+    """Yield Catalog rows (dicts) for FILEs under `path` created before `created_before`."""
+    import urllib3
+
+    # VMS has an InCommon certificate for its hostname, so verify against the
+    # system CA store by default (vms_address must be the hostname, not the IP).
+    # Optional: ca_bundle = path to a CA file; tls_verify = false as a last resort.
+    if cfg.getboolean('catalog', 'tls_verify', fallback=True):
+        tls = {'cert_reqs': 'CERT_REQUIRED'}
+        ca_bundle = cfg.get('catalog', 'ca_bundle', fallback='').strip()
+        if ca_bundle:
+            tls['ca_certs'] = ca_bundle
+    else:
+        log.warning("VMS TLS certificate is NOT verified ([catalog] tls_verify = false)")
+        from urllib3.exceptions import InsecureRequestWarning
+        urllib3.disable_warnings(category=InsecureRequestWarning)
+        tls = {'cert_reqs': 'CERT_NONE'}
+
+    password = os.environ.get('TRACE_API_PASSWORD')
+    if not password:
+        raise RuntimeError("TRACE_API_PASSWORD env var not set")
+    headers = urllib3.make_headers(basic_auth=f"{cfg.get('catalog', 'vms_user')}:{password}")
+    headers['Accept'] = 'application/json'
+    timeout = urllib3.Timeout(connect=30, read=cfg.getint('catalog', 'timeout', fallback=900))
+    proxy = cfg.get('catalog', 'proxy', fallback='').strip()
+    pm = (urllib3.ProxyManager(proxy, timeout=timeout, **tls) if proxy
+          else urllib3.PoolManager(timeout=timeout, **tls))
+
+    url = f"https://{cfg.get('catalog', 'vms_address')}/api/bigcatalogconfig/query_data/"
+    params = {
+        'path':      path.rstrip('/') + '/',
+        'fields':    ','.join(CATALOG_FIELDS),
+        'filters':   json.dumps({'element_type': {'eq': 'FILE'},
+                                 'creation_time': {'lt': int(created_before.timestamp() * 1000)}}),
+        'page_size': 100000,
+    }
+    while url:
+        r = pm.request('GET', url, headers=headers, fields=params)
+        if r.status != 200:
+            raise RuntimeError(f"Catalog query failed ({r.status}): {r.data[:300]!r}")
+        body = json.loads(r.data.decode('utf-8'))
+        cols = body['prop_list']
+        for rec in body['results']:
+            yield dict(zip(cols, rec))
+        url, params = body.get('next'), None
+
+
+def load_rows(cfg, args, created_before):
+    if args.catalog_file:
+        with open(args.catalog_file) as fh:
+            rows = json.load(fh)
+        log.info("Loaded %d rows from %s", len(rows), args.catalog_file)
+        return [r for r in rows if parse_catalog_time(r['creation_time']) < created_before]
+    rows = list(catalog_query(cfg, cfg.get('catalog', 'catalog_root'), created_before))
+    log.info("Catalog returned %d files created before %s", len(rows), created_before.isoformat())
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Classification
+# ---------------------------------------------------------------------------
+
+def next_run_after(now, tz, run_hour):
+    """
+    Local time of the next scheduled run: run_hour on the next calendar day.
+    A nonexistent local time (spring-forward) resolves to the hour after,
+    matching the timer's fallback run. Returned in UTC.
+    """
+    d = now.astimezone(tz).date() + timedelta(days=1)
+    wall = datetime.combine(d, dtime(run_hour), tzinfo=tz)
+    # zoneinfo maps a skipped wall time using the pre-transition offset,
+    # i.e. 02:00 EST -> 03:00 EDT on the spring-forward day.
+    return wall.astimezone(timezone.utc)
+
+
+def classify(rows, now, next_run, max_age, catalog_root):
+    """
+    Split rows into today / tomorrow lists.
+
+    today (= eligible): more than max_age since creation as of now
+    tomorrow:           crosses max_age before the next run
+    """
+    root = catalog_root.rstrip('/') + '/'
+    today, tomorrow = [], []
+    for r in rows:
+        path = r['parent_path'] + r['name']
+        if not path.startswith(root):
+            log.warning("Skipping row outside catalog_root: %r", path)
+            continue
+        created = parse_catalog_time(r['creation_time'])
+        item = {
+            'path':    path,
+            'owner':   r.get('owner_name') or r.get('login_name') or uid_name(r.get('uid')),
+            'size':    r.get('size') or 0,
+            'created': created,
+            'due':     created + max_age,
+            'ctime':   parse_catalog_time(r['ctime']) if r.get('ctime') else None,
+        }
+        if item['due'] < now:
+            today.append(item)
+        elif item['due'] < next_run:
+            tomorrow.append(item)
+    key = lambda i: (i['due'], i['path'])
+    return sorted(today, key=key), sorted(tomorrow, key=key)
+
+
+# ---------------------------------------------------------------------------
+# Deletion
+# ---------------------------------------------------------------------------
+
+def rel_parts(item_path, catalog_root):
+    """Path components below catalog_root; None if any is empty, '.' or '..'."""
+    parts = item_path[len(catalog_root.rstrip('/')) + 1:].split('/')
+    return None if any(p in ('', '.', '..') for p in parts) else parts
+
+
+def open_parent(root_fd, dirs):
+    """
+    Open each directory component under root_fd with O_NOFOLLOW and return an fd
+    for the last one. A symlink anywhere in the path raises OSError (ELOOP /
+    ENOTDIR), so root can never be steered outside local_root, even if a user
+    swaps a directory for a symlink while we run.
+    """
+    fd = os.dup(root_fd)
+    try:
+        for d in dirs:
+            nfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def delete_files(eligible, cfg, dry_run, deletion_log):
+    catalog_root = cfg.get('catalog', 'catalog_root')
+    local_root   = cfg.get('purge', 'local_root').rstrip('/')
+    cap          = cfg.getint('purge', 'max_delete_per_run', fallback=0)
+
+    if not os.path.isdir(local_root):
+        raise RuntimeError(f"local_root {local_root} is not a directory (mount missing?)")
+    if cap and len(eligible) > cap:
+        raise RuntimeError(f"{len(eligible)} files eligible exceeds max_delete_per_run={cap}; "
+                           "refusing to delete anything this run")
+
+    stats = defaultdict(int)
+    skipped = []
+    root_fd = os.open(local_root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for item in eligible:
+            parts = rel_parts(item['path'], catalog_root)
+            if not parts:
+                skipped.append((item, "bad path component"))
+                continue
+            local = os.path.join(local_root, *parts)
+            try:
+                pfd = open_parent(root_fd, parts[:-1])
+            except FileNotFoundError:
+                stats['gone'] += 1
+                continue
+            except OSError as e:
+                skipped.append((item, f"parent path not a plain directory (symlink?): {e}"))
+                continue
+            try:
+                result = _delete_one(item, parts[-1], pfd, dry_run)
+            finally:
+                os.close(pfd)
+            if result == 'gone':
+                stats['gone'] += 1
+            elif result == 'would_delete':
+                stats['would_delete'] += 1
+                stats['would_delete_bytes'] += item['size']
+            elif result != 'deleted':
+                skipped.append((item, result))
+            else:
+                stats['deleted'] += 1
+                stats['deleted_bytes'] += item['size']
+                deletion_log.write(f"{datetime.now(timezone.utc).isoformat()}\t{item['owner']}\t"
+                                   f"{item['size']}\t{item['created'].isoformat()}\t{printable(local)}\n")
+    finally:
+        os.close(root_fd)
+
+    for item, why in skipped:
+        log.warning("SKIP %s: %s", printable(item['path']), why)
+    return stats, skipped
+
+
+def _delete_one(item, name, pfd, dry_run):
+    """Check and unlink `name` in the already-opened parent dir. Returns a status or skip reason."""
+    try:
+        st = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return 'gone'
+    except OSError as e:
+        return f"stat failed: {e}"
+    if not stat.S_ISREG(st.st_mode):
+        return "not a regular file on disk"
+    if item['ctime'] is None or abs(st.st_ctime - item['ctime'].timestamp()) > CTIME_TOLERANCE_S:
+        return "changed since Catalog snapshot (ctime mismatch)"
+    if dry_run:
+        return 'would_delete'
+    try:
+        os.unlink(name, dir_fd=pfd)
+    except FileNotFoundError:
+        return 'gone'
+    except OSError as e:
+        return f"unlink failed: {e}"
+    return 'deleted'
+
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+
+def section(title, items, tz, reasons=None):
+    total = sum(i['size'] for i in items)
+    lines = [f"== {title}: {len(items)} file(s), {fmt_bytes(total)} ==", ""]
+    if items:
+        lines.append(f"{'eligible after (local)':<22} {'created (local)':<20} {'owner':<12} {'size':>11}  path")
+        for n, i in enumerate(items):
+            line = (f"{i['due'].astimezone(tz):%Y-%m-%d %H:%M:%S}    "
+                    f"{i['created'].astimezone(tz):%Y-%m-%d %H:%M:%S}  "
+                    f"{i['owner']:<12} {fmt_bytes(i['size']):>11}  {printable(i['path'])}")
+            if reasons:
+                line += f"    [{reasons[n]}]"
+            lines.append(line)
+    lines.append("")
+    return lines
+
+
+def owner_summary(items):
+    by = defaultdict(lambda: [0, 0])
+    for i in items:
+        by[i['owner']][0] += 1
+        by[i['owner']][1] += i['size']
+    return sorted(by.items(), key=lambda kv: -kv[1][1])
+
+
+def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_run):
+    max_days = cfg.getint('purge', 'max_age_days', fallback=29)
+    verb = "WOULD BE DELETED (dry run / delete = false)" if dry_run else "DELETED"
+    local_now, local_next = now.astimezone(tz), next_run.astimezone(tz)
+    header = [
+        f"TRACE scratch purge report - run {local_now:%a %Y-%m-%d %H:%M %Z}",
+        f"Rule: files are deleted once more than {max_days} days have passed since creation",
+        "      (VAST Catalog creation_time). Runs daily; next run "
+        f"{local_next:%a %Y-%m-%d %H:%M %Z}.",
+        f"Path: {cfg.get('catalog', 'catalog_root')}    Times: {tz.key}",
+        "",
+    ]
+    skipped_items = [i for i, _ in skipped]
+    skipped_ids = {id(i) for i in skipped_items}
+    done = [i for i in today if id(i) not in skipped_ids]
+    text = "\n".join(
+        header
+        + section(f"{verb} TODAY ({local_now:%a %Y-%m-%d})", done, tz)
+        + section("SKIPPED TODAY - changed since Catalog snapshot or unsafe path; retried next run",
+                  skipped_items, tz, [why for _, why in skipped])
+        + section(f"TO BE DELETED TOMORROW (next run {local_next:%a %Y-%m-%d %H:%M})", tomorrow, tz))
+
+    if dry_run:
+        result = (f"{stats.get('would_delete', 0):,} file(s), "
+                  f"{fmt_bytes(stats.get('would_delete_bytes', 0))} would be deleted")
+    else:
+        result = (f"{stats.get('deleted', 0):,} file(s), {fmt_bytes(stats.get('deleted_bytes', 0))} deleted")
+    body = header[:4] + [
+        "",
+        f"Today ({local_now:%a %b %d}): {result}; "
+        f"{len(skipped):,} skipped; {stats.get('gone', 0):,} already gone.",
+    ]
+    for owner, (n, b) in owner_summary(done)[:20]:
+        body.append(f"    {owner:<14} {n:>9,} files  {fmt_bytes(b):>11}")
+    body += ["", f"Tomorrow ({local_next:%a %b %d}): {len(tomorrow):,} file(s), "
+                 f"{fmt_bytes(sum(i['size'] for i in tomorrow))} will be deleted."]
+    for owner, (n, b) in owner_summary(tomorrow)[:20]:
+        body.append(f"    {owner:<14} {n:>9,} files  {fmt_bytes(b):>11}")
+    body += ["", "Full file lists are in the attached text file."]
+    return text, "\n".join(body)
+
+
+def send_mail(cfg, recipients, subject, body, attachment=None):
+    """attachment = (text, filename) or None. Large attachments are gzipped or dropped."""
+    msg = EmailMessage()
+    msg['From'] = cfg.get('report', 'from_address')
+    msg['To'] = ', '.join(recipients)
+    msg['Subject'] = subject
+    msg.set_content(body)
+    if attachment:
+        text, fname = attachment
+        data, mtype = text.encode('utf-8'), ('text', 'plain')
+        if len(data) > cfg.getint('report', 'attach_gzip_over_mb', fallback=8) * 1_000_000:
+            data, fname, mtype = gzip.compress(data), fname + '.gz', ('application', 'gzip')
+        if len(data) > cfg.getint('report', 'attach_max_mb', fallback=20) * 1_000_000:
+            msg.set_content(body + "\n\nAttachment too large to email; full report saved on "
+                            f"{os.uname().nodename} under {cfg.get('purge', 'state_dir')}/reports/.")
+        else:
+            msg.add_attachment(data, maintype=mtype[0], subtype=mtype[1], filename=fname)
+
+    with smtplib.SMTP(cfg.get('report', 'smtp_host'), cfg.getint('report', 'smtp_port', fallback=587),
+                      timeout=60) as smtp:
+        smtp.ehlo()
+        if cfg.getboolean('report', 'smtp_starttls', fallback=True):
+            smtp.starttls()
+            smtp.ehlo()
+        user = cfg.get('report', 'smtp_user', fallback='')
+        if user:
+            smtp.login(user, os.environ.get('SMTP_PASSWORD', ''))
+        smtp.send_message(msg)
+    log.info("Emailed '%s' to %s", subject, ', '.join(recipients))
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def run(args, cfg):
+    tz       = ZoneInfo(cfg.get('report', 'timezone', fallback='America/New_York'))
+    max_age  = timedelta(days=cfg.getint('purge', 'max_age_days', fallback=29))
+    run_hour = cfg.getint('purge', 'run_hour', fallback=2)
+    if args.now:
+        now = datetime.fromisoformat(args.now)
+        now = (now if now.tzinfo else now.replace(tzinfo=tz)).astimezone(timezone.utc)
+    else:
+        now = datetime.now(timezone.utc)
+    local_now = now.astimezone(tz)
+    next_run  = next_run_after(now, tz, run_hour)
+    manual    = bool(args.dry_run or args.now or args.force)
+
+    state_dir = cfg.get('purge', 'state_dir')
+    os.makedirs(os.path.join(state_dir, 'reports'), exist_ok=True)
+    state_path = os.path.join(state_dir, 'state.json')
+    state = {}
+    if os.path.exists(state_path):
+        with open(state_path) as fh:
+            state = json.load(fh)
+
+    # The timer fires at run_hour and run_hour+1 (DST fallback); only one run per day does work.
+    if not manual and not args.dump_catalog and state.get('last_run_date') == local_now.date().isoformat():
+        log.info("Already ran today (%s); nothing to do", state['last_run_date'])
+        return 0
+
+    rows = load_rows(cfg, args, next_run - max_age)
+    if args.dump_catalog:
+        with open(args.dump_catalog, 'w') as fh:
+            json.dump(rows, fh)
+        log.info("Wrote %d rows to %s", len(rows), args.dump_catalog)
+        return 0
+
+    today, tomorrow = classify(rows, now, next_run, max_age, cfg.get('catalog', 'catalog_root'))
+    log.info("now=%s next_run=%s today=%d tomorrow=%d", local_now.isoformat(),
+             next_run.astimezone(tz).isoformat(), len(today), len(tomorrow))
+
+    dry_run = args.dry_run or not cfg.getboolean('purge', 'delete', fallback=False)
+    with open(os.path.join(state_dir, 'deleted.tsv'), 'a') as dl:
+        stats, skipped = delete_files(today, cfg, dry_run, dl)
+    log.info("deletion%s: %s, skipped=%d", " (dry run)" if dry_run else "", dict(stats), len(skipped))
+
+    text, body = build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_run)
+    if args.report_out:
+        with open(args.report_out, 'w') as fh:
+            fh.write(text)
+    if not args.now:
+        with open(os.path.join(state_dir, 'reports', f"report_{local_now:%Y-%m-%d}.txt"), 'w') as fh:
+            fh.write(text)
+    # Manual runs (--dry-run / --now / --force) only email with --force-report.
+    # A mail failure is reported via the exit code but must not undo the run
+    # bookkeeping below (files are already deleted).
+    rc = 0
+    if email_enabled(cfg, args) and (not manual or args.force_report):
+        try:
+            send_mail(cfg, recipients(cfg, args),
+                      f"[scratch purge] {cfg.get('catalog', 'catalog_root')} {local_now:%Y-%m-%d}",
+                      body, (text, f"scratch_purge_{local_now:%Y-%m-%d}.txt"))
+        except Exception:
+            log.exception("could not email the report (saved under %s/reports/)", state_dir)
+            rc = 1
+
+    if not manual:
+        state.update(last_run_date=local_now.date().isoformat(), last_run_at=now.isoformat())
+        tmp = state_path + '.tmp'
+        with open(tmp, 'w') as fh:
+            json.dump(state, fh)
+        os.replace(tmp, state_path)
+    return rc
+
+
+def email_enabled(cfg, args):
+    """[report] email = false (or --no-email) turns all mail off; reports are still saved."""
+    return not args.no_email and cfg.getboolean('report', 'email', fallback=True)
+
+
+def recipients(cfg, args):
+    return args.to or [a.strip() for a in cfg.get('report', 'recipients').split(',') if a.strip()]
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    p.add_argument('--config', default='/etc/scratch-purge/scratch-purge.ini')
+    p.add_argument('--now', help='Pretend the current time is this ISO timestamp (testing)')
+    p.add_argument('--dry-run', action='store_true', help='Do not delete anything')
+    p.add_argument('--force', action='store_true', help='Run even if today\'s run already happened')
+    p.add_argument('--force-report', action='store_true', help='Email the report on a manual run')
+    p.add_argument('--no-email', action='store_true', help='Do not email anything')
+    p.add_argument('--to', action='append', help='Override report recipients (repeatable)')
+    p.add_argument('--catalog-file', help='Read Catalog rows from this JSON file instead of the API')
+    p.add_argument('--dump-catalog', metavar='FILE', help='Write Catalog rows to FILE and exit')
+    p.add_argument('--report-out', metavar='FILE', help='Also write the report text here')
+    args = p.parse_args(argv)
+
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    cfg = configparser.ConfigParser()
+    if not cfg.read(args.config):
+        sys.exit(f"Cannot read config {args.config}")
+    try:
+        return run(args, cfg)
+    except Exception as e:
+        log.exception("scratch purge failed")
+        if email_enabled(cfg, args) and not (args.dry_run or args.now):
+            try:
+                send_mail(cfg, recipients(cfg, args),
+                          f"[scratch purge] FAILED on {os.uname().nodename}",
+                          f"The scratch purge run failed; nothing more was deleted this run.\n\n"
+                          f"{type(e).__name__}: {e}\n\nSee: journalctl -u scratch-purge")
+            except Exception:
+                log.exception("could not send failure email")
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

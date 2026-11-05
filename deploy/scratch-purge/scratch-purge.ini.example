@@ -1,0 +1,41 @@
+# /etc/scratch-purge/scratch-purge.ini  (mode 0640 root:root)
+# VMS password goes in /etc/scratch-purge/env as TRACE_API_PASSWORD=... (mode 0600)
+
+[catalog]
+# VMS hostname (must match its TLS certificate) and API user (read access to the Catalog)
+vms_address = wec-vast-01.wec.local.cmu.edu
+vms_user = trace-vapir-svc
+# HTTP proxy to reach VMS, if this host has no direct route (blank = direct)
+proxy = http://proxy.cmu.edu:3128
+timeout = 900
+# TLS is verified against the system CA store. ca_bundle = /path/ca.pem to override;
+# tls_verify = false only as a last resort.
+tls_verify = true
+# Path as VAST sees it (the export path), e.g. /trace/scratch
+catalog_root = /trace/scratch
+
+[purge]
+# Where catalog_root is mounted on this host
+local_root = /trace/scratch
+max_age_days = 29
+# Local hour of the daily run (must match the timer's first OnCalendar)
+run_hour = 2
+# false = report only (nothing is deleted)
+delete = false
+# Refuse to delete anything if more than this many files are eligible in one run (0 = no cap)
+max_delete_per_run = 0
+state_dir = /var/lib/scratch-purge
+
+[report]
+# false = no mail at all; reports are still written to state_dir/reports/
+email = false
+recipients = rwalsh@andrew.cmu.edu, jdawber@andrew.cmu.edu
+from_address = trace-support@andrew.cmu.edu
+smtp_host = smtp.andrew.cmu.edu
+smtp_port = 587
+smtp_starttls = true
+# Leave blank for unauthenticated relay; otherwise set SMTP_PASSWORD in the env file
+smtp_user =
+timezone = America/New_York
+attach_gzip_over_mb = 8
+attach_max_mb = 20

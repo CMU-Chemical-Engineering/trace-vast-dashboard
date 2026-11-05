@@ -1,0 +1,12 @@
+[Unit]
+Description=Purge scratch files more than 29 days after creation (VAST Catalog) and email report
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/scratch-purge/env
+ExecStart=/usr/bin/python3 /opt/scratch-purge/scratch_purge.py --config /etc/scratch-purge/scratch-purge.ini
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run scratch-purge daily at 02:00
+
+[Timer]
+# 03:00 is a fallback: systemd skips 02:00 on the spring-forward DST day.
+# The script exits immediately if today's run already happened.
+OnCalendar=*-*-* 02:00:00
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

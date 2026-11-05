@@ -1,0 +1,339 @@
+"""Unit tests for scripts/scratch_purge.py (no VAST access needed).
+
+Run:  python3 -m unittest tests/test_scratch_purge.py -v
+"""
+import configparser
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(_here, '..', 'scripts'), os.path.join(_here, '..')]  # repo / package layout
+import scratch_purge as sp  # noqa: E402
+
+ET = ZoneInfo('America/New_York')
+AGE = timedelta(days=29)
+ROOT = '/trace/scratch'
+
+
+def row(created, name='f', parent=ROOT + '/u/', ctime=None, size=10, owner='alice'):
+    """Catalog-style row; times given as aware datetimes."""
+    utc = lambda d: d.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+    return {'parent_path': parent, 'name': name, 'size': size, 'owner_name': owner,
+            'uid': 1, 'creation_time': utc(created), 'ctime': utc(ctime or created)}
+
+
+def run_at(local):
+    """A scheduled run at the given local wall time; returns (now, next_run) in UTC."""
+    now = local.astimezone(timezone.utc)
+    return now, sp.next_run_after(now, ET, 2)
+
+
+def lists(rows, local_now):
+    now, nxt = run_at(local_now)
+    today, tomorrow = sp.classify(rows, now, nxt, AGE, ROOT)
+    names = lambda xs: sorted(x['path'].rsplit('/', 1)[1] for x in xs)
+    return names(today), names(tomorrow)
+
+
+class TestNextRun(unittest.TestCase):
+
+    def fmt(self, local):
+        return run_at(local)[1].astimezone(ET).strftime('%F %H:%M %Z')
+
+    def test_ordinary_day(self):
+        self.assertEqual(self.fmt(datetime(2026, 11, 3, 2, 0, tzinfo=ET)), '2026-11-04 02:00 EST')
+
+    def test_year_end(self):
+        self.assertEqual(self.fmt(datetime(2026, 12, 31, 2, 0, tzinfo=ET)), '2027-01-01 02:00 EST')
+
+    def test_spring_forward_02_00_does_not_exist(self):
+        # Mar 14 2027 02:00 is skipped; the timer's 03:00 fallback run is the next run.
+        self.assertEqual(self.fmt(datetime(2027, 3, 13, 2, 0, tzinfo=ET)), '2027-03-14 03:00 EDT')
+        self.assertEqual(run_at(datetime(2027, 3, 13, 2, 0, tzinfo=ET))[1]
+                         - run_at(datetime(2027, 3, 13, 2, 0, tzinfo=ET))[0], timedelta(hours=24))
+
+    def test_day_after_spring_forward(self):
+        now = datetime(2027, 3, 14, 3, 0, tzinfo=ET)
+        self.assertEqual(self.fmt(now), '2027-03-15 02:00 EDT')
+        self.assertEqual(run_at(now)[1] - run_at(now)[0], timedelta(hours=23))
+
+    def test_fall_back_25_hour_gap(self):
+        now = datetime(2026, 10, 31, 2, 0, tzinfo=ET)
+        self.assertEqual(self.fmt(now), '2026-11-01 02:00 EST')
+        self.assertEqual(run_at(now)[1] - run_at(now)[0], timedelta(hours=25))
+
+    def test_late_manual_run_still_targets_next_day(self):
+        self.assertEqual(self.fmt(datetime(2026, 11, 3, 23, 30, tzinfo=ET)), '2026-11-04 02:00 EST')
+
+
+class TestClassify(unittest.TestCase):
+    RUN = datetime(2026, 12, 31, 2, 0, tzinfo=ET)       # next run Jan 1 02:00
+
+    def test_exactly_29_days_is_not_yet_deleted(self):
+        created = self.RUN - AGE
+        self.assertEqual(lists([row(created, 'f')], self.RUN), ([], ['f']))
+        self.assertEqual(lists([row(created - timedelta(microseconds=1), 'f')], self.RUN), (['f'], []))
+
+    def test_created_today_is_in_neither_list(self):
+        self.assertEqual(lists([row(self.RUN - timedelta(hours=1))], self.RUN), ([], []))
+
+    def test_overdue_files_deleted_today(self):
+        self.assertEqual(lists([row(self.RUN - timedelta(days=200), 'old')], self.RUN), (['old'], []))
+
+    def test_year_end(self):
+        rows = [
+            row(datetime(2026, 12, 2, 1, 59, 59, tzinfo=ET), 'due_dec31_015959'),  # deleted today
+            row(datetime(2026, 12, 2, 2, 0, 0, tzinfo=ET), 'due_dec31_020000'),    # exactly 29d: tomorrow
+            row(datetime(2026, 12, 2, 13, 0, tzinfo=ET), 'due_dec31_1300'),        # tomorrow (next run)
+            row(datetime(2026, 12, 3, 0, 0, tzinfo=ET), 'due_jan01_0000'),         # tomorrow
+            row(datetime(2026, 12, 3, 1, 59, 59, tzinfo=ET), 'due_jan01_015959'),  # tomorrow
+            row(datetime(2026, 12, 3, 2, 0, 0, tzinfo=ET), 'due_jan01_020000'),    # day after
+            row(datetime(2026, 12, 3, 13, 0, tzinfo=ET), 'due_jan01_1300'),        # day after
+        ]
+        today, tomorrow = lists(rows, self.RUN)
+        self.assertEqual(today, ['due_dec31_015959'])
+        self.assertEqual(tomorrow, ['due_dec31_020000', 'due_dec31_1300',
+                                    'due_jan01_0000', 'due_jan01_015959'])
+
+    def test_new_year_run(self):
+        run = datetime(2027, 1, 1, 2, 0, tzinfo=ET)
+        rows = [row(datetime(2026, 12, 2, 13, 0, tzinfo=ET), 'a'),
+                row(datetime(2026, 12, 3, 13, 0, tzinfo=ET), 'b'),
+                row(datetime(2026, 12, 4, 13, 0, tzinfo=ET), 'c')]
+        self.assertEqual(lists(rows, run), (['a'], ['b']))
+
+    def test_et_day_not_utc_day(self):
+        # 23:30 EST Dec 2 = 04:30 UTC Dec 3; due 23:30 EST Dec 31 -> deleted at the Jan 1 02:00 run.
+        created = datetime(2026, 12, 3, 4, 30, tzinfo=timezone.utc)
+        self.assertEqual(lists([row(created, 'late')], self.RUN), ([], ['late']))
+        self.assertEqual(lists([row(created, 'late')], datetime(2027, 1, 1, 2, 0, tzinfo=ET)),
+                         (['late'], []))
+
+    def test_spring_forward_day(self):
+        # Mar 14 2027: 02:00 does not exist, run happens at 03:00 EDT.
+        run = datetime(2027, 3, 14, 3, 0, tzinfo=ET)
+        rows = [row(datetime(2027, 2, 13, 2, 30, tzinfo=ET), 'due_0330_edt'),  # 29x24h later = 03:30 EDT
+                row(datetime(2027, 2, 13, 1, 30, tzinfo=ET), 'due_0130_est')]
+        self.assertEqual(lists(rows, run), (['due_0130_est'], ['due_0330_edt']))
+
+    def test_fall_back_day(self):
+        run = datetime(2026, 11, 1, 2, 0, tzinfo=ET)     # 02:00 EST, next run Nov 2 02:00 EST
+        created = datetime(2026, 10, 3, 1, 30, tzinfo=ET)  # EDT; +29x24h = Nov 1 00:30 EST
+        self.assertEqual(lists([row(created, 'f')], run), (['f'], []))
+
+    def test_leap_day(self):
+        created = datetime(2028, 2, 29, 9, 0, tzinfo=ET)
+        self.assertEqual(lists([row(created, 'leap')], datetime(2028, 3, 29, 2, 0, tzinfo=ET)),
+                         ([], ['leap']))
+        self.assertEqual(lists([row(created, 'leap')], datetime(2028, 3, 30, 2, 0, tzinfo=ET)),
+                         (['leap'], []))
+
+    def test_rows_outside_root_ignored(self):
+        old = datetime(2020, 1, 1, tzinfo=ET)
+        rows = [row(old, 'x', parent='/trace/scratchX/u/'), row(old, 'y', parent='/trace/home/u/'),
+                row(old, 'z')]
+        self.assertEqual(lists(rows, self.RUN)[0], ['z'])
+
+
+class TestDelete(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, 'scratch')
+        os.makedirs(os.path.join(self.root, 'u'))
+        self.outside = os.path.join(self.tmp.name, 'outside')
+        os.makedirs(self.outside)
+        self.cfg = configparser.ConfigParser()
+        self.cfg.read_dict({'catalog': {'catalog_root': ROOT},
+                            'purge': {'local_root': self.root, 'max_delete_per_run': '0'}})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, rel, base=None):
+        p = os.path.join(base or self.root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w') as fh:
+            fh.write('x')
+        return p
+
+    def item(self, rel, ctime_of=None):
+        ct = os.lstat(ctime_of).st_ctime if ctime_of else 0
+        return {'path': f"{ROOT}/{rel}", 'owner': 'alice', 'size': 1,
+                'created': datetime(2020, 1, 1, tzinfo=timezone.utc),
+                'ctime': datetime.fromtimestamp(ct, tz=timezone.utc)}
+
+    def run_delete(self, items, dry=False):
+        buf = io.StringIO()
+        stats, skipped = sp.delete_files(items, self.cfg, dry, buf)
+        return stats, {os.path.basename(i['path']): why for i, why in skipped}, buf.getvalue()
+
+    def test_deletes_matching_file_and_logs(self):
+        p = self.make('u/a.txt')
+        stats, skipped, logtxt = self.run_delete([self.item('u/a.txt', p)])
+        self.assertFalse(os.path.exists(p))
+        self.assertEqual((stats['deleted'], skipped), (1, {}))
+        self.assertIn('u/a.txt', logtxt)
+
+    def test_dry_run_deletes_nothing(self):
+        p = self.make('u/a.txt')
+        stats, _, logtxt = self.run_delete([self.item('u/a.txt', p)], dry=True)
+        self.assertTrue(os.path.exists(p))
+        self.assertEqual((stats['would_delete'], logtxt), (1, ''))
+
+    def test_ctime_mismatch_skipped(self):
+        p = self.make('u/a.txt')
+        it = self.item('u/a.txt', p)
+        it['ctime'] -= timedelta(seconds=5)          # file "changed" after snapshot
+        _, skipped, _ = self.run_delete([it])
+        self.assertTrue(os.path.exists(p))
+        self.assertIn('ctime mismatch', skipped['a.txt'])
+
+    def test_ctime_change_within_a_second_skipped(self):
+        p = self.make('u/a.txt')
+        it = self.item('u/a.txt', p)
+        it['ctime'] -= timedelta(milliseconds=20)     # chmod right after the snapshot
+        _, skipped, _ = self.run_delete([it])
+        self.assertTrue(os.path.exists(p))
+        self.assertIn('ctime mismatch', skipped['a.txt'])
+
+    def test_missing_file_counted_as_gone(self):
+        stats, skipped, _ = self.run_delete([self.item('u/nope.txt')])
+        self.assertEqual((stats['gone'], skipped), (1, {}))
+
+    def test_symlink_not_deleted(self):
+        target = self.make('t.txt', self.outside)
+        link = os.path.join(self.root, 'u', 'link')
+        os.symlink(target, link)
+        _, skipped, _ = self.run_delete([self.item('u/link', link)])
+        self.assertTrue(os.path.islink(link) and os.path.exists(target))
+        self.assertIn('not a regular file', skipped['link'])
+
+    def test_parent_symlink_escape_refused(self):
+        victim = self.make('d/f.txt', self.outside)
+        os.symlink(os.path.join(self.outside, 'd'), os.path.join(self.root, 'swapped'))
+        _, skipped, _ = self.run_delete([self.item('swapped/f.txt', victim)])
+        self.assertTrue(os.path.exists(victim))
+        self.assertIn('not a plain directory', skipped['f.txt'])
+
+    def test_dotdot_component_refused(self):
+        victim = self.make('v.txt', self.outside)
+        _, skipped, _ = self.run_delete([self.item('../outside/v.txt', victim)])
+        self.assertTrue(os.path.exists(victim))
+        self.assertIn('bad path component', skipped['v.txt'])
+
+    def test_cap_refuses_whole_run(self):
+        self.cfg['purge']['max_delete_per_run'] = '1'
+        a, b = self.make('u/a'), self.make('u/b')
+        with self.assertRaises(RuntimeError):
+            self.run_delete([self.item('u/a', a), self.item('u/b', b)])
+        self.assertTrue(os.path.exists(a) and os.path.exists(b))
+
+    def test_missing_local_root_refused(self):
+        self.cfg['purge']['local_root'] = os.path.join(self.tmp.name, 'not_mounted')
+        with self.assertRaises(RuntimeError):
+            self.run_delete([])
+
+
+class TestReport(unittest.TestCase):
+
+    def test_report_sections_and_escaping(self):
+        cfg = configparser.ConfigParser()
+        cfg.read_dict({'catalog': {'catalog_root': ROOT}, 'purge': {'max_age_days': '29'}})
+        now, nxt = run_at(datetime(2026, 12, 31, 2, 0, tzinfo=ET))
+        rows = [row(datetime(2026, 11, 1, 13, 0, tzinfo=ET), 'tab\there'),
+                row(datetime(2026, 11, 1, 14, 0, tzinfo=ET), 'skipped.txt'),
+                row(datetime(2026, 12, 2, 13, 0, tzinfo=ET), 'tomorrow.txt')]
+        today, tomorrow = sp.classify(rows, now, nxt, AGE, ROOT)
+        skipped = [(today[1], 'changed since Catalog snapshot (ctime mismatch)')]
+        stats = {'deleted': 1, 'deleted_bytes': 10}
+        text, body = sp.build_report(today, tomorrow, stats, skipped, now, nxt, ET, cfg, False)
+        self.assertIn('DELETED TODAY (Thu 2026-12-31): 1 file(s)', text)
+        self.assertIn('SKIPPED TODAY', text)
+        self.assertIn('[changed since Catalog snapshot (ctime mismatch)]', text)
+        self.assertIn('TO BE DELETED TOMORROW (next run Fri 2027-01-01 02:00): 1 file(s)', text)
+        self.assertIn('tab\\there', text)
+        self.assertIn('1 file(s), 10 B deleted; 1 skipped', body)
+        text, _ = sp.build_report(today, tomorrow, {}, [], now, nxt, ET, cfg, True)
+        self.assertIn('WOULD BE DELETED', text)
+
+
+class TestRun(unittest.TestCase):
+    """Whole scheduled runs from a saved Catalog file (no VAST, no mail server)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, 'scratch')
+        os.makedirs(os.path.join(self.root, 'u'))
+        self.old = os.path.join(self.root, 'u', 'old.dat')
+        with open(self.old, 'w') as fh:
+            fh.write('x')
+        ct = datetime.fromtimestamp(os.lstat(self.old).st_ctime, tz=timezone.utc)
+        self.rows = os.path.join(self.tmp.name, 'rows.json')
+        with open(self.rows, 'w') as fh:
+            json.dump([row(datetime(2020, 1, 1, tzinfo=timezone.utc), 'old.dat', ctime=ct),
+                       row(datetime.now(timezone.utc), 'new.dat')], fh)
+        self.state = os.path.join(self.tmp.name, 'state')
+        self.cfg = configparser.ConfigParser()
+        self.cfg.read_dict({'catalog': {'catalog_root': ROOT},
+                            'purge': {'local_root': self.root, 'delete': 'true',
+                                      'state_dir': self.state},
+                            'report': {'recipients': 'a@example.com'}})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_sched(self, email, mail_error=None):
+        self.cfg['report']['email'] = email
+        sent = []
+
+        def fake_send(*a, **kw):
+            sent.append(a[2])
+            if mail_error:
+                raise mail_error
+        args = sp.argparse.Namespace(now=None, dry_run=False, force=False, force_report=False,
+                                     no_email=False, to=None, catalog_file=self.rows,
+                                     dump_catalog=None, report_out=None)
+        with mock.patch.object(sp, 'send_mail', fake_send):
+            return sp.run(args, self.cfg), sent
+
+    def state_json(self):
+        with open(os.path.join(self.state, 'state.json')) as fh:
+            return json.load(fh)
+
+    def test_email_off_deletes_saves_report_and_sends_nothing(self):
+        rc, sent = self.run_sched('false')
+        self.assertEqual((rc, sent), (0, []))
+        self.assertFalse(os.path.exists(self.old))
+        self.assertEqual(len(os.listdir(os.path.join(self.state, 'reports'))), 1)
+        self.assertIn('last_run_date', self.state_json())
+
+    def test_email_on_sends_one_report(self):
+        rc, sent = self.run_sched('true')
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(sent), 1)
+
+    def test_mail_failure_still_records_run(self):
+        rc, _ = self.run_sched('true', mail_error=OSError('no route to host'))
+        self.assertEqual(rc, 1)
+        self.assertFalse(os.path.exists(self.old))
+        self.assertIn('last_run_date', self.state_json())   # 03:00 fallback won't redo the run
+
+    def test_second_run_same_day_is_noop(self):
+        self.run_sched('false')
+        with open(self.old, 'w') as fh:     # would be "deleted" again if the run repeated
+            fh.write('x')
+        rc, _ = self.run_sched('false')
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(self.old))
+
+
+if __name__ == '__main__':
+    unittest.main()
