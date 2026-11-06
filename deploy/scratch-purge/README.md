@@ -38,10 +38,36 @@ Start with `delete = false` (report only) and read a few reports in
 first real run is a big one. `max_delete_per_run` is a safety cap: a run that
 finds more eligible files than the cap deletes nothing.
 
+## Where it must run (production)
+
+**Install it on one of tracevm01–06, and nowhere else.** Root on those VMs is
+not squashed, so the purge can delete any user's files. Every other host is
+squashed, set by the VAST view `/trace`, policy `trace_hosts`:
+
+| Hosts | Root on that host |
+|---|---|
+| tracevm01–06 (172.19.21.20–25) | no squash: can delete anything |
+| trace01–trace123 compute nodes | root squash: deletes fail |
+| trace-vast-dashboard, any other host | not listed: don't use |
+
+Run it on **one** VM only. Two purge hosts would race each other.
+`trace.cmu.edu` alternates between tracevm05 and tracevm06, so install on a
+specific VM by name, not through `trace.cmu.edu`.
+
+What tracevm05 and tracevm06 have (checked 2026-11-06; tracevm01–04 not checked):
+
+- `/trace` is mounted from `172.19.21.14:/trace`, so use
+  `catalog_root = local_root = /trace/scratch`.
+- RHEL 8.8. The default `python3` is 3.6, too old: the script needs 3.9+.
+  `/usr/bin/python3.11` is installed but has no urllib3.
+- No route to VMS. Direct connections time out, and proxy.cmu.edu refuses
+  them (403). Ask networking to allow the chosen VM in the proxy ACL, as they
+  did for trace-dev.
+
 ## Host requirements
 
 - `catalog_root` NFS-mounted at `local_root`, with root able to delete files
-  there (no root squash)
+  there (no root squash: see above)
 - HTTPS to VMS (`vms_address`, by hostname: the TLS cert is verified),
   directly or via `proxy`. proxy.cmu.edu allows only listed source IPs, so ask
   networking to add the new host.
