@@ -359,6 +359,52 @@ def admin_scratch_files():
                            error=entry['error'])
 
 
+_PURGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'deploy', 'scratch-purge')
+
+
+def _require_admin(page):
+    current_user = get_current_user()
+    if not app.debug and not current_user:
+        abort(403, "Authentication failed - REMOTE_USER not set")
+    if not app.debug and not _check_admin_access(current_user):
+        logger.warning(f"User '{current_user}' attempted to access {page} without permission")
+        abort(403, "You do not have permission to view this page.")
+    return current_user
+
+
+def _purge_tarball():
+    """Newest packaged scratch-purge tarball in deploy/scratch-purge/dist, or None."""
+    import glob
+    files = glob.glob(os.path.join(_PURGE_DIR, 'dist', 'scratch-purge-*.tar.gz'))
+    return max(files, key=os.path.getmtime) if files else None
+
+
+@app.route('/admin/scratch-purge')
+def admin_scratch_purge():
+    """Admin view: scratch-purge install instructions (deploy/scratch-purge/README.md)."""
+    current_user = _require_admin('/admin/scratch-purge')
+    try:
+        with open(os.path.join(_PURGE_DIR, 'README.md'), encoding='utf-8') as fh:
+            readme = fh.read()
+    except OSError:
+        abort(404, "scratch-purge README not found on this server.")
+    tarball = _purge_tarball()
+    return render_template('admin_scratch_purge.html', current_user=current_user,
+                           debug_mode=app.debug, readme=readme,
+                           tarball=os.path.basename(tarball) if tarball else None)
+
+
+@app.route('/admin/scratch-purge/download')
+def admin_scratch_purge_download():
+    from flask import send_file
+    _require_admin('/admin/scratch-purge/download')
+    tarball = _purge_tarball()
+    if not tarball:
+        abort(404, "No scratch-purge package on this server.")
+    return send_file(tarball, mimetype='application/gzip', as_attachment=True,
+                     download_name=os.path.basename(tarball))
+
+
 @app.route('/health')
 def health_check():
     """Health check endpoint (no auth required)."""
