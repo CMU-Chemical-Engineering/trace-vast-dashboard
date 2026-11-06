@@ -20,7 +20,6 @@ done
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP=/opt/scratch-purge ETC=/etc/scratch-purge VAR=/var/lib/scratch-purge UNITS=/etc/systemd/system
-PY=/usr/bin/python3
 export PYTHONDONTWRITEBYTECODE=1
 ok()   { echo "  ok    $*"; }
 warn() { echo "  WARN  $*"; }
@@ -30,14 +29,20 @@ die()  { echo "  FAIL  $*" >&2; exit 1; }
 echo "scratch-purge $(cat "$HERE/VERSION" 2>/dev/null || echo dev) -> $(hostname)"
 
 echo "== prerequisites"
-[ -x "$PY" ] || die "$PY not found"
-$PY -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "python3 >= 3.9 required ($($PY -V))"
-ok "$($PY -V)"
+# First Python >= 3.9 found (RHEL 8's default python3 is 3.6); PYTHON=/path overrides.
+PY=${PYTHON:-}
+if [ -z "$PY" ]; then
+    for c in /usr/bin/python3 /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 \
+             /usr/bin/python3.10 /usr/bin/python3.9; do
+        [ -x "$c" ] && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null && { PY=$c; break; }
+    done
+fi
+[ -n "$PY" ] && [ -x "$PY" ] || die "need Python >= 3.9 (e.g. dnf install python3.11), or set PYTHON=/path"
+$PY -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "$PY is $($PY -V 2>&1); need >= 3.9"
+ok "$PY ($($PY -V 2>&1))"
 $PY -c 'from zoneinfo import ZoneInfo; ZoneInfo("America/New_York")' 2>/dev/null \
     || die "no timezone data for zoneinfo (dnf install tzdata)"
 ok "zoneinfo / tzdata"
-$PY -c 'import urllib3' 2>/dev/null || die "python3 urllib3 missing (dnf install python3-urllib3)"
-ok "urllib3 $($PY -c 'import urllib3; print(urllib3.__version__)')"
 command -v systemctl >/dev/null || die "systemd required"
 
 echo "== unit tests"
@@ -74,7 +79,10 @@ chmod 600 "$ETC/env"; chown root:root "$ETC/env"
 if grep -q '^TRACE_API_PASSWORD=.' "$ETC/env"; then ok "$ETC/env (600) has TRACE_API_PASSWORD"
 else warn "$ETC/env has no TRACE_API_PASSWORD - add it before running"; fi
 
-install -m 644 "$HERE/scratch-purge.service" "$HERE/scratch-purge.timer" "$UNITS/"
+install -m 644 "$HERE/scratch-purge.timer" "$UNITS/"
+sed "s|^ExecStart=/usr/bin/python3 |ExecStart=$PY |" "$HERE/scratch-purge.service" > "$UNITS/scratch-purge.service"
+chmod 644 "$UNITS/scratch-purge.service"
+grep -q "^ExecStart=$PY " "$UNITS/scratch-purge.service" || die "could not set ExecStart to $PY"
 systemctl daemon-reload
 ok "systemd units installed"
 

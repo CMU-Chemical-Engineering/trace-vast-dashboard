@@ -22,7 +22,8 @@ sudo ./install.sh --enable            # turn on the 02:00 timer
 ```
 
 What `install.sh` does:
-1. Checks python3 ≥ 3.9, tzdata and urllib3.
+1. Finds a Python ≥ 3.9 (standard library only, nothing to pip install) and
+   checks tzdata. Override with `sudo PYTHON=/usr/bin/python3.11 ./install.sh`.
 2. Runs the unit tests.
 3. Installs `/opt/scratch-purge` and the systemd units.
 4. Creates `/etc/scratch-purge/env` (mode 600) holding the password.
@@ -58,8 +59,8 @@ What tracevm05 and tracevm06 have (checked 2026-11-06; tracevm01–04 not checke
 
 - `/trace` is mounted from `172.19.21.14:/trace`, so use
   `catalog_root = local_root = /trace/scratch`.
-- RHEL 8.8. The default `python3` is 3.6, too old: the script needs 3.9+.
-  `/usr/bin/python3.11` is installed but has no urllib3.
+- RHEL 8.8. The default `python3` is 3.6, but `/usr/bin/python3.11` is
+  installed; `install.sh` finds and uses it.
 - No route to VMS. Direct connections time out, and proxy.cmu.edu refuses
   them (403). Ask networking to allow the chosen VM in the proxy ACL, as they
   did for trace-dev.

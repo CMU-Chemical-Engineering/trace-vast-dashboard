@@ -30,7 +30,7 @@ Safety checks before each unlink:
     changed or was replaced after the Catalog snapshot, so it is skipped and
     re-evaluated after the next snapshot
 
-Standalone: stdlib + urllib3 only, so it runs on any NFS client.
+Standalone: Python 3.9+ standard library only, so it runs on any NFS client.
 
 Usage:
     scratch_purge.py --config /etc/scratch-purge/scratch-purge.ini
@@ -44,14 +44,19 @@ Environment: TRACE_API_PASSWORD (VMS password for [catalog] vms_user).
 """
 
 import argparse
+import base64
 import configparser
 import gzip
 import json
 import logging
 import os
 import smtplib
+import ssl
 import stat
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone, time as dtime
 from email.message import EmailMessage
@@ -104,51 +109,51 @@ def uid_name(uid):
 # Catalog
 # ---------------------------------------------------------------------------
 
-def catalog_query(cfg, path, created_before):
-    """Yield Catalog rows (dicts) for FILEs under `path` created before `created_before`."""
-    import urllib3
-
+def _catalog_opener(cfg):
+    """urllib opener for VMS: TLS settings, optional proxy, never the environment's proxies."""
     # VMS has an InCommon certificate for its hostname, so verify against the
     # system CA store by default (vms_address must be the hostname, not the IP).
     # Optional: ca_bundle = path to a CA file; tls_verify = false as a last resort.
     if cfg.getboolean('catalog', 'tls_verify', fallback=True):
-        tls = {'cert_reqs': 'CERT_REQUIRED'}
-        ca_bundle = cfg.get('catalog', 'ca_bundle', fallback='').strip()
-        if ca_bundle:
-            tls['ca_certs'] = ca_bundle
+        ctx = ssl.create_default_context(cafile=cfg.get('catalog', 'ca_bundle', fallback='').strip() or None)
     else:
         log.warning("VMS TLS certificate is NOT verified ([catalog] tls_verify = false)")
-        from urllib3.exceptions import InsecureRequestWarning
-        urllib3.disable_warnings(category=InsecureRequestWarning)
-        tls = {'cert_reqs': 'CERT_NONE'}
+        ctx = ssl._create_unverified_context()
+    proxy = cfg.get('catalog', 'proxy', fallback='').strip()
+    # An explicit (possibly empty) proxy map, so http(s)_proxy env vars are ignored.
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({'https': proxy} if proxy else {}),
+        urllib.request.HTTPSHandler(context=ctx))
 
+
+def catalog_query(cfg, path, created_before):
+    """Yield Catalog rows (dicts) for FILEs under `path` created before `created_before`."""
     password = os.environ.get('TRACE_API_PASSWORD')
     if not password:
         raise RuntimeError("TRACE_API_PASSWORD env var not set")
-    headers = urllib3.make_headers(basic_auth=f"{cfg.get('catalog', 'vms_user')}:{password}")
-    headers['Accept'] = 'application/json'
-    timeout = urllib3.Timeout(connect=30, read=cfg.getint('catalog', 'timeout', fallback=900))
-    proxy = cfg.get('catalog', 'proxy', fallback='').strip()
-    pm = (urllib3.ProxyManager(proxy, timeout=timeout, **tls) if proxy
-          else urllib3.PoolManager(timeout=timeout, **tls))
+    cred = base64.b64encode(f"{cfg.get('catalog', 'vms_user')}:{password}".encode()).decode()
+    headers = {'Authorization': f'Basic {cred}', 'Accept': 'application/json'}
+    timeout = cfg.getint('catalog', 'timeout', fallback=900)
+    opener = _catalog_opener(cfg)
 
-    url = f"https://{cfg.get('catalog', 'vms_address')}/api/bigcatalogconfig/query_data/"
-    params = {
-        'path':      path.rstrip('/') + '/',
-        'fields':    ','.join(CATALOG_FIELDS),
-        'filters':   json.dumps({'element_type': {'eq': 'FILE'},
-                                 'creation_time': {'lt': int(created_before.timestamp() * 1000)}}),
-        'page_size': 100000,
-    }
+    url = (f"https://{cfg.get('catalog', 'vms_address')}/api/bigcatalogconfig/query_data/?"
+           + urllib.parse.urlencode({
+               'path':      path.rstrip('/') + '/',
+               'fields':    ','.join(CATALOG_FIELDS),
+               'filters':   json.dumps({'element_type': {'eq': 'FILE'},
+                                        'creation_time': {'lt': int(created_before.timestamp() * 1000)}}),
+               'page_size': 100000,
+           }))
     while url:
-        r = pm.request('GET', url, headers=headers, fields=params)
-        if r.status != 200:
-            raise RuntimeError(f"Catalog query failed ({r.status}): {r.data[:300]!r}")
-        body = json.loads(r.data.decode('utf-8'))
+        try:
+            with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+                body = json.loads(r.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"Catalog query failed ({e.code}): {e.read()[:300]!r}") from None
         cols = body['prop_list']
         for rec in body['results']:
             yield dict(zip(cols, rec))
-        url, params = body.get('next'), None
+        url = body.get('next')
 
 
 def load_rows(cfg, args, created_before):

@@ -335,5 +335,78 @@ class TestRun(unittest.TestCase):
         self.assertTrue(os.path.exists(self.old))
 
 
+class TestCatalogQuery(unittest.TestCase):
+    """VMS Catalog client (standard-library urllib), with the network faked."""
+
+    def cfg(self, **catalog):
+        c = configparser.ConfigParser()
+        c.read_dict({'catalog': dict({'vms_address': 'vms.example', 'vms_user': 'svc'}, **catalog)})
+        return c
+
+    def fake_opener(self, pages, status=200):
+        reqs = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        class Opener:
+            def open(self, req, timeout):
+                reqs.append((req, timeout))
+                if status != 200:
+                    raise sp.urllib.error.HTTPError(req.full_url, status, 'err', {}, io.BytesIO(b'denied'))
+                return Resp(json.dumps(pages[len(reqs) - 1]).encode())
+        return Opener(), reqs
+
+    def test_query_params_auth_and_pagination(self):
+        pages = [{'prop_list': ['name', 'size'], 'results': [['a', 1], ['b', 2]],
+                  'next': 'https://vms.example/api/bigcatalogconfig/query_data/?page=2'},
+                 {'prop_list': ['name', 'size'], 'results': [['c', 3]], 'next': None}]
+        opener, reqs = self.fake_opener(pages)
+        cutoff = datetime(2026, 10, 8, 7, 0, tzinfo=timezone.utc)
+        with mock.patch.dict(os.environ, {'TRACE_API_PASSWORD': 'pw'}), \
+                mock.patch.object(sp, '_catalog_opener', return_value=opener):
+            rows = list(sp.catalog_query(self.cfg(timeout='42'), '/trace/scratch', cutoff))
+        self.assertEqual(rows, [{'name': 'a', 'size': 1}, {'name': 'b', 'size': 2}, {'name': 'c', 'size': 3}])
+        first, timeout = reqs[0]
+        q = sp.urllib.parse.parse_qs(sp.urllib.parse.urlsplit(first.full_url).query)
+        self.assertTrue(first.full_url.startswith('https://vms.example/api/bigcatalogconfig/query_data/?'))
+        self.assertEqual(q['path'], ['/trace/scratch/'])
+        self.assertEqual(json.loads(q['filters'][0]),
+                         {'element_type': {'eq': 'FILE'}, 'creation_time': {'lt': 1791442800000}})
+        self.assertEqual(first.get_header('Authorization'), 'Basic c3ZjOnB3')   # svc:pw
+        self.assertEqual(timeout, 42)
+        self.assertEqual(reqs[1][0].full_url, pages[0]['next'])
+
+    def test_http_error_raises(self):
+        opener, _ = self.fake_opener([], status=403)
+        with mock.patch.dict(os.environ, {'TRACE_API_PASSWORD': 'pw'}), \
+                mock.patch.object(sp, '_catalog_opener', return_value=opener), \
+                self.assertRaisesRegex(RuntimeError, r'\(403\).*denied'):
+            list(sp.catalog_query(self.cfg(), '/x', datetime.now(timezone.utc)))
+
+    def test_missing_password_raises(self):
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(RuntimeError, 'PASSWORD'):
+            list(sp.catalog_query(self.cfg(), '/x', datetime.now(timezone.utc)))
+
+    def proxies(self, cfg):
+        with mock.patch.dict(os.environ, {'https_proxy': 'http://env-proxy:1', 'HTTPS_PROXY': 'http://env-proxy:1'}):
+            opener = sp._catalog_opener(cfg)
+        ph = [h for h in opener.handlers if isinstance(h, sp.urllib.request.ProxyHandler)]
+        return ph[0].proxies if ph else None
+
+    def test_configured_proxy_used_env_proxy_ignored(self):
+        self.assertEqual(self.proxies(self.cfg(proxy='http://proxy.cmu.edu:3128')),
+                         {'https': 'http://proxy.cmu.edu:3128'})
+        # proxy blank: no proxy at all (urllib's default env-reading ProxyHandler is not added)
+        self.assertIn(self.proxies(self.cfg(proxy='')), (None, {}))
+
+    def test_tls_verified_by_default(self):
+        opener = sp._catalog_opener(self.cfg())
+        h = [h for h in opener.handlers if isinstance(h, sp.urllib.request.HTTPSHandler)][0]
+        self.assertEqual(h._context.verify_mode, sp.ssl.CERT_REQUIRED)
+        self.assertTrue(h._context.check_hostname)
+
+
 if __name__ == '__main__':
     unittest.main()
