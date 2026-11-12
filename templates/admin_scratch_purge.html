@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Scratch Purge Install{% endblock %}
+{% block title %}Scratch Purge{% endblock %}
 
 {% block head %}
 <style>
@@ -17,7 +17,7 @@
 <div class="row mt-4">
     <div class="col-md-8">
         <h1>Scratch Purge</h1>
-        <p class="lead text-muted">Install and operating instructions for the daily 29-day scratch purge.</p>
+        <p class="lead text-muted">Daily file lists from the 29-day scratch purge, and install instructions.</p>
     </div>
     <div class="col-md-4 text-end d-flex align-items-start justify-content-end gap-2">
         {% if tarball %}
@@ -27,6 +27,43 @@
     </div>
 </div>
 
+<h2 class="h4 mt-3">Daily runs</h2>
+{% if runs %}
+<p class="text-muted small">One row per daily run (newest first, kept one year). <b>Deleted</b> = removed that run
+(<b>would delete</b> on a dry run), <b>tomorrow</b> = files the next run will delete. The CSV lists every file with its status.</p>
+<div class="table-responsive mb-4">
+<table class="table table-sm table-hover align-middle">
+    <thead class="table-light">
+        <tr>
+            <th>Run date</th><th>Mode</th>
+            <th class="text-end">Deleted</th><th class="text-end">Skipped</th>
+            <th class="text-end">Tomorrow</th><th>Files</th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for r in runs %}
+        {% set sm = r.summary or {} %}
+        {% set done = sm.get('would_delete' if r.dry_run else 'deleted', {}) %}
+        <tr>
+            <td><a href="/admin/scratch-purge/{{ r.date }}">{{ r.date }}</a></td>
+            <td>{% if r.dry_run %}<span class="badge bg-secondary">dry run</span>{% else %}<span class="badge bg-danger">delete</span>{% endif %}</td>
+            <td class="text-end">{{ "{:,}".format(done.get('files', 0)) }} <span class="text-muted small">({{ done.get('bytes', 0)|filesize }})</span></td>
+            <td class="text-end">{{ "{:,}".format(sm.get('skipped', {}).get('files', 0)) }}</td>
+            <td class="text-end">{{ "{:,}".format(sm.get('tomorrow', {}).get('files', 0)) }} <span class="text-muted small">({{ sm.get('tomorrow', {}).get('bytes', 0)|filesize }})</span></td>
+            <td class="text-nowrap">
+                {% if r.has_csv %}<a class="btn btn-sm btn-outline-primary" href="/admin/scratch-purge/{{ r.date }}/files.csv">CSV</a>{% endif %}
+                {% if r.has_txt %}<a class="btn btn-sm btn-outline-secondary" href="/admin/scratch-purge/{{ r.date }}/report.txt">Report</a>{% endif %}
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<div class="alert alert-info">No runs uploaded yet. The purge host uploads to <code>{{ reports_dir }}</code> when <code>[upload] enabled = true</code>.</div>
+{% endif %}
+
+<h2 class="h4 mt-4">Install and operation</h2>
 <div id="readme" class="mb-5">
     <pre id="readme-raw">{{ readme }}</pre>
 </div>

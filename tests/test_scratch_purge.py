@@ -300,9 +300,32 @@ class TestRun(unittest.TestCase):
                 raise mail_error
         args = sp.argparse.Namespace(now=None, dry_run=False, force=False, force_report=False,
                                      no_email=False, to=None, catalog_file=self.rows,
-                                     dump_catalog=None, report_out=None)
+                                     dump_catalog=None, report_out=None, upload=False)
         with mock.patch.object(sp, 'send_mail', fake_send):
             return sp.run(args, self.cfg), sent
+
+    def run_upload(self, sftp_rc=0, **argv):
+        self.cfg['report']['email'] = 'false'
+        self.cfg['upload'] = {'enabled': 'true', 'host': 'dash.example', 'user': 'purge-upload',
+                              'remote_dir': '/srv/r', 'ssh_key': '/k'}
+        calls = []
+
+        def fake_run(cmd, input, **kw):
+            calls.append((cmd, input))
+            return sp.subprocess.CompletedProcess(cmd, sftp_rc, '', 'Connection refused')
+        args = dict(now=None, dry_run=False, force=False, force_report=False, no_email=False,
+                    to=None, catalog_file=self.rows, dump_catalog=None, report_out=None,
+                    upload=False)
+        args.update(argv)
+        with mock.patch.object(sp.subprocess, 'run', fake_run):
+            return sp.run(sp.argparse.Namespace(**args), self.cfg), calls
+
+    def file_list(self):
+        import csv, gzip
+        reports = os.path.join(self.state, 'reports')
+        [name] = [n for n in os.listdir(reports) if n.endswith('.csv.gz')]
+        with gzip.open(os.path.join(reports, name), 'rt', newline='') as fh:
+            return list(csv.DictReader(fh))
 
     def state_json(self):
         with open(os.path.join(self.state, 'state.json')) as fh:
@@ -312,7 +335,8 @@ class TestRun(unittest.TestCase):
         rc, sent = self.run_sched('false')
         self.assertEqual((rc, sent), (0, []))
         self.assertFalse(os.path.exists(self.old))
-        self.assertEqual(len(os.listdir(os.path.join(self.state, 'reports'))), 1)
+        self.assertEqual(sorted(n.split('_')[0] for n in os.listdir(os.path.join(self.state, 'reports'))),
+                         ['deletion', 'deletion', 'report'])
         self.assertIn('last_run_date', self.state_json())
 
     def test_email_on_sends_one_report(self):
@@ -325,6 +349,47 @@ class TestRun(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertFalse(os.path.exists(self.old))
         self.assertIn('last_run_date', self.state_json())   # 03:00 fallback won't redo the run
+
+    def test_file_list_csv_and_summary(self):
+        self.run_sched('false')
+        rows = self.file_list()
+        self.assertEqual([(r['status'], r['path'], r['size_bytes']) for r in rows],
+                         [('deleted', ROOT + '/u/old.dat', '10')])
+        self.assertEqual(sp.CSV_FIELDS, list(rows[0].keys()))
+        reports = os.path.join(self.state, 'reports')
+        [js] = [n for n in os.listdir(reports) if n.endswith('.json')]
+        with open(os.path.join(reports, js)) as fh:
+            meta = json.load(fh)
+        self.assertEqual(meta['summary'], {'deleted': {'files': 1, 'bytes': 10}})
+        self.assertFalse(meta['dry_run'])
+
+    def test_dry_run_file_list_says_would_delete(self):
+        self.cfg['purge']['delete'] = 'false'
+        self.run_sched('false')
+        self.assertEqual([r['status'] for r in self.file_list()], ['would_delete'])
+        self.assertTrue(os.path.exists(self.old))
+
+    def test_upload_sends_csv_report_then_json(self):
+        rc, calls = self.run_upload()
+        self.assertEqual(rc, 0)
+        [(cmd, batch)] = calls
+        self.assertEqual(cmd[:3], ['sftp', '-b', '-'])
+        self.assertEqual(cmd[-1], 'purge-upload@dash.example')
+        self.assertIn('BatchMode=yes', cmd)
+        puts = [l.split('"')[3] for l in batch.splitlines() if l.startswith('put ')]
+        self.assertTrue(puts[2].endswith('.json.part') and puts[1].endswith('.txt.part'))
+        self.assertTrue(puts[0].startswith('/srv/r/deletion_list_') and puts[0].endswith('.csv.gz.part'))
+        self.assertIn('rename "/srv/r/', batch)
+
+    def test_upload_failure_returns_1_but_records_run(self):
+        rc, calls = self.run_upload(sftp_rc=255)
+        self.assertEqual((rc, len(calls)), (1, 1))
+        self.assertFalse(os.path.exists(self.old))
+        self.assertIn('last_run_date', self.state_json())
+
+    def test_manual_run_uploads_only_with_flag(self):
+        self.assertEqual(self.run_upload(dry_run=True)[1], [])
+        self.assertEqual(len(self.run_upload(dry_run=True, upload=True)[1]), 1)
 
     def test_second_run_same_day_is_noop(self):
         self.run_sched('false')

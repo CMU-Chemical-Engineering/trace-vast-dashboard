@@ -8,7 +8,9 @@ from modules.grouper_client import user_in_grouper_group
 from modules.vast_client import get_quota_for_user, get_scratch_quota, get_all_quotas, get_quota_by_id, get_scratch_age_summary
 from modules.formatting import format_bytes, calculate_percentage
 import config
+import json
 import logging
+import re
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'dev-secret-key-change-in-production'
@@ -379,9 +381,52 @@ def _purge_tarball():
     return max(files, key=os.path.getmtime) if files else None
 
 
+# Daily file lists uploaded by the purge host (sftp as purge-upload):
+#   deletion_list_YYYY-MM-DD.json     summary (what the page lists)
+#   deletion_list_YYYY-MM-DD.csv.gz   every file: status,path,owner,size_bytes,created,eligible_after,reason
+#   report_YYYY-MM-DD.txt             the text report
+# Kept 365 days on this host (systemd-tmpfiles, /etc/tmpfiles.d/scratch-purge-reports.conf).
+_PURGE_REPORTS_DIR = config.get('scratch_purge', 'reports_dir', '/var/lib/scratch-purge-reports')
+_PURGE_PREVIEW_ROWS = 1000
+_PURGE_STATUSES = ('deleted', 'would_delete', 'skipped', 'gone', 'tomorrow')
+_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def _purge_reports():
+    """Newest-first list of uploaded runs, from their .json summaries."""
+    import glob
+    runs = []
+    for path in glob.glob(os.path.join(_PURGE_REPORTS_DIR, 'deletion_list_*.json')):
+        try:
+            with open(path, encoding='utf-8') as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError) as e:
+            logger.warning(f"Unreadable purge summary {path}: {e}")
+            continue
+        day = meta.get('date', '')
+        if not _DATE_RE.match(day):
+            continue
+        meta['has_csv'] = os.path.exists(_purge_report_path(day, 'csv'))
+        meta['has_txt'] = os.path.exists(_purge_report_path(day, 'txt'))
+        runs.append(meta)
+    return sorted(runs, key=lambda m: m['date'], reverse=True)
+
+
+def _purge_report_path(day, kind):
+    """Path of one run's file; `day` must already be validated as YYYY-MM-DD."""
+    name = f"deletion_list_{day}.csv.gz" if kind == 'csv' else f"report_{day}.txt"
+    return os.path.join(_PURGE_REPORTS_DIR, name)
+
+
+def _valid_day(day):
+    if not _DATE_RE.match(day):
+        abort(404)
+    return day
+
+
 @app.route('/admin/scratch-purge')
 def admin_scratch_purge():
-    """Admin view: scratch-purge install instructions (deploy/scratch-purge/README.md)."""
+    """Admin view: daily purge file lists + install instructions (deploy/scratch-purge/README.md)."""
     current_user = _require_admin('/admin/scratch-purge')
     try:
         with open(os.path.join(_PURGE_DIR, 'README.md'), encoding='utf-8') as fh:
@@ -391,7 +436,69 @@ def admin_scratch_purge():
     tarball = _purge_tarball()
     return render_template('admin_scratch_purge.html', current_user=current_user,
                            debug_mode=app.debug, readme=readme,
-                           tarball=os.path.basename(tarball) if tarball else None)
+                           tarball=os.path.basename(tarball) if tarball else None,
+                           runs=_purge_reports(), statuses=_PURGE_STATUSES,
+                           reports_dir=_PURGE_REPORTS_DIR)
+
+
+@app.route('/admin/scratch-purge/<day>/files.csv')
+def admin_scratch_purge_csv(day):
+    """Download one run's full file list as plain CSV (decompressed on the fly)."""
+    import gzip
+    from flask import Response, stream_with_context
+    _require_admin('/admin/scratch-purge/csv')
+    path = _purge_report_path(_valid_day(day), 'csv')
+    if not os.path.exists(path):
+        abort(404, f"No file list for {day}.")
+
+    def gen():
+        with gzip.open(path, 'rb') as fh:
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                yield chunk
+    return Response(stream_with_context(gen()), mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename=scratch_purge_{day}.csv'})
+
+
+@app.route('/admin/scratch-purge/<day>/report.txt')
+def admin_scratch_purge_txt(day):
+    from flask import send_file
+    _require_admin('/admin/scratch-purge/report')
+    path = _purge_report_path(_valid_day(day), 'txt')
+    if not os.path.exists(path):
+        abort(404, f"No report for {day}.")
+    return send_file(path, mimetype='text/plain; charset=utf-8', as_attachment=False,
+                     download_name=f"scratch_purge_report_{day}.txt")
+
+
+@app.route('/admin/scratch-purge/<day>')
+def admin_scratch_purge_run(day):
+    """First rows of one run's file list, optionally filtered by status."""
+    import csv
+    import gzip
+    current_user = _require_admin('/admin/scratch-purge/run')
+    path = _purge_report_path(_valid_day(day), 'csv')
+    if not os.path.exists(path):
+        abort(404, f"No file list for {day}.")
+    status = request.args.get('status', '')
+    if status and status not in _PURGE_STATUSES:
+        abort(400, "Unknown status.")
+    meta = next((r for r in _purge_reports() if r['date'] == day), {})
+    rows, more = [], False
+    with gzip.open(path, 'rt', encoding='utf-8', newline='') as fh:
+        for r in csv.DictReader(fh):
+            if status and r['status'] != status:
+                continue
+            if len(rows) >= _PURGE_PREVIEW_ROWS:
+                more = True
+                break
+            r['size_bytes'] = int(r['size_bytes'] or 0)
+            rows.append(r)
+    return render_template('admin_scratch_purge_run.html', current_user=current_user,
+                           debug_mode=app.debug, day=day, meta=meta, rows=rows, more=more,
+                           status=status, statuses=_PURGE_STATUSES, limit=_PURGE_PREVIEW_ROWS)
 
 
 @app.route('/admin/scratch-purge/download')

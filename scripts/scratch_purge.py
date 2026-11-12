@@ -17,6 +17,9 @@ Each run:
   3. Save the report under [purge] state_dir/reports/ and email it (unless
      [report] email = false): "today" = files this run deleted (or tried to),
      "tomorrow" = files the next run will delete.
+  4. Save the full file list as reports/deletion_list_YYYY-MM-DD.csv.gz (one
+     row per file, with a status column) plus a small .json summary, and, if
+     [upload] enabled = true, sftp them and the report to the dashboard host.
 
 Ages are exact: a file created at T is deleted by the first run after
 T + max_age_days*24h.
@@ -38,6 +41,7 @@ Usage:
     scratch_purge.py --config ... --now 2026-12-31T02:00:00-05:00 --dry-run
     scratch_purge.py --config ... --dump-catalog rows.json     # query only
     scratch_purge.py --config ... --catalog-file rows.json     # use saved rows
+    scratch_purge.py --config ... --dry-run --upload           # manual run, still upload
 
 Config: see deploy/scratch-purge/scratch-purge.ini.example.
 Environment: TRACE_API_PASSWORD (VMS password for [catalog] vms_user).
@@ -46,6 +50,7 @@ Environment: TRACE_API_PASSWORD (VMS password for [catalog] vms_user).
 import argparse
 import base64
 import configparser
+import csv
 import gzip
 import json
 import logging
@@ -53,6 +58,7 @@ import os
 import smtplib
 import ssl
 import stat
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -263,20 +269,28 @@ def delete_files(eligible, cfg, dry_run, deletion_log):
             parts = rel_parts(item['path'], catalog_root)
             if not parts:
                 skipped.append((item, "bad path component"))
+                item.update(status='skipped', reason="bad path component")
                 continue
             local = os.path.join(local_root, *parts)
             try:
                 pfd = open_parent(root_fd, parts[:-1])
             except FileNotFoundError:
                 stats['gone'] += 1
+                item['status'] = 'gone'
                 continue
             except OSError as e:
-                skipped.append((item, f"parent path not a plain directory (symlink?): {e}"))
+                why = f"parent path not a plain directory (symlink?): {e}"
+                skipped.append((item, why))
+                item.update(status='skipped', reason=why)
                 continue
             try:
                 result = _delete_one(item, parts[-1], pfd, dry_run)
             finally:
                 os.close(pfd)
+            if result in ('gone', 'would_delete', 'deleted'):
+                item['status'] = result
+            else:
+                item.update(status='skipped', reason=result)
             if result == 'gone':
                 stats['gone'] += 1
             elif result == 'would_delete':
@@ -422,6 +436,67 @@ def send_mail(cfg, recipients, subject, body, attachment=None):
 
 
 # ---------------------------------------------------------------------------
+# File list (CSV) and upload to the dashboard
+# ---------------------------------------------------------------------------
+
+CSV_FIELDS = ['status', 'path', 'owner', 'size_bytes', 'created', 'eligible_after', 'reason']
+
+
+def write_file_list(path, today, tomorrow, tz):
+    """
+    Write every file this run handled plus tomorrow's files as gzipped CSV.
+    status: deleted | would_delete | skipped | gone | tomorrow. Returns a summary dict.
+    """
+    summary = defaultdict(lambda: {'files': 0, 'bytes': 0})
+    tmp = path + '.tmp'
+    with gzip.open(tmp, 'wt', encoding='utf-8', newline='') as fh:
+        w = csv.writer(fh)
+        w.writerow(CSV_FIELDS)
+        for items, default in ((today, None), (tomorrow, 'tomorrow')):
+            for i in items:
+                status = default or i.get('status', 'skipped')
+                summary[status]['files'] += 1
+                summary[status]['bytes'] += i['size']
+                w.writerow([status, printable(i['path']), i['owner'], i['size'],
+                            i['created'].astimezone(tz).isoformat(timespec='seconds'),
+                            i['due'].astimezone(tz).isoformat(timespec='seconds'),
+                            i.get('reason', '')])
+    os.replace(tmp, path)
+    return dict(summary)
+
+
+def upload_reports(cfg, files):
+    """
+    sftp `files` to [upload] user@host:remote_dir. Each file is written as
+    <name>.part and renamed, so the dashboard never lists a half-written file.
+    Raises on failure.
+    """
+    host, user = cfg.get('upload', 'host'), cfg.get('upload', 'user')
+    remote_dir = cfg.get('upload', 'remote_dir', fallback='.').rstrip('/') or '/'
+    batch = []
+    for f in files:
+        name = os.path.basename(f)
+        if any(c in name for c in '"\\\n') or any(c in f for c in '"\n'):
+            raise ValueError(f"unsafe file name for sftp batch: {f!r}")
+        dest = f"{remote_dir}/{name}"
+        batch += [f'put "{f}" "{dest}.part"', f'-rm "{dest}"', f'rename "{dest}.part" "{dest}"']
+    cmd = ['sftp', '-b', '-', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+           '-o', f"ConnectTimeout={cfg.getint('upload', 'connect_timeout', fallback=30)}"]
+    if cfg.get('upload', 'ssh_key', fallback=''):
+        cmd += ['-i', cfg.get('upload', 'ssh_key'), '-o', 'IdentitiesOnly=yes']
+    if cfg.get('upload', 'known_hosts', fallback=''):
+        cmd += ['-o', f"UserKnownHostsFile={cfg.get('upload', 'known_hosts')}"]
+    cmd.append(f"{user}@{host}")
+    r = subprocess.run(cmd, input='\n'.join(batch) + '\n', capture_output=True, text=True,
+                       timeout=cfg.getint('upload', 'timeout', fallback=600))
+    if r.returncode != 0:
+        raise RuntimeError(f"sftp to {user}@{host} failed (rc={r.returncode}): "
+                           f"{(r.stderr or r.stdout).strip()[-500:]}")
+    log.info("Uploaded %s to %s@%s:%s", ', '.join(os.path.basename(f) for f in files),
+             user, host, remote_dir)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -471,9 +546,23 @@ def run(args, cfg):
     if args.report_out:
         with open(args.report_out, 'w') as fh:
             fh.write(text)
+    saved = []
     if not args.now:
-        with open(os.path.join(state_dir, 'reports', f"report_{local_now:%Y-%m-%d}.txt"), 'w') as fh:
+        reports = os.path.join(state_dir, 'reports')
+        day = f"{local_now:%Y-%m-%d}"
+        report_path = os.path.join(reports, f"report_{day}.txt")
+        with open(report_path, 'w') as fh:
             fh.write(text)
+        csv_path = os.path.join(reports, f"deletion_list_{day}.csv.gz")
+        summary = write_file_list(csv_path, today, tomorrow, tz)
+        json_path = os.path.join(reports, f"deletion_list_{day}.json")
+        with open(json_path + '.tmp', 'w') as fh:
+            json.dump({'date': day, 'run_at': now.isoformat(), 'host': os.uname().nodename,
+                       'catalog_root': cfg.get('catalog', 'catalog_root'), 'dry_run': dry_run,
+                       'max_age_days': max_age.days, 'next_run': next_run.isoformat(),
+                       'summary': summary}, fh, indent=1)
+        os.replace(json_path + '.tmp', json_path)
+        saved = [csv_path, report_path, json_path]   # json last: the dashboard lists by it
     # Manual runs (--dry-run / --now / --force) only email with --force-report.
     # A mail failure is reported via the exit code but must not undo the run
     # bookkeeping below (files are already deleted).
@@ -485,6 +574,14 @@ def run(args, cfg):
                       body, (text, f"scratch_purge_{local_now:%Y-%m-%d}.txt"))
         except Exception:
             log.exception("could not email the report (saved under %s/reports/)", state_dir)
+            rc = 1
+
+    # Manual runs (--dry-run / --now / --force) only upload with --upload.
+    if saved and cfg.getboolean('upload', 'enabled', fallback=False) and (not manual or args.upload):
+        try:
+            upload_reports(cfg, saved)
+        except Exception:
+            log.exception("could not upload the reports (saved under %s/reports/)", state_dir)
             rc = 1
 
     if not manual:
@@ -517,6 +614,7 @@ def main(argv=None):
     p.add_argument('--catalog-file', help='Read Catalog rows from this JSON file instead of the API')
     p.add_argument('--dump-catalog', metavar='FILE', help='Write Catalog rows to FILE and exit')
     p.add_argument('--report-out', metavar='FILE', help='Also write the report text here')
+    p.add_argument('--upload', action='store_true', help='Upload reports on a manual run')
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')

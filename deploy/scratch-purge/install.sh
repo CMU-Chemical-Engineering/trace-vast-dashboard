@@ -95,6 +95,35 @@ LOCAL_ROOT=$(ini purge local_root)
 if [ -d "$LOCAL_ROOT" ]; then ok "local_root $LOCAL_ROOT is mounted ($(stat -f -c %T "$LOCAL_ROOT"))"
 else warn "local_root $LOCAL_ROOT does not exist on this host"; fi
 
+echo "== dashboard upload"
+UP_KEY=$(ini upload ssh_key); UP_KEY=${UP_KEY:-$ETC/upload_key}
+UP_KH=$(ini upload known_hosts); UP_HOST=$(ini upload host); UP_USER=$(ini upload user)
+if [ ! -e "$UP_KEY" ]; then
+    ssh-keygen -q -t ed25519 -N '' -C "scratch-purge@$(hostname -s)" -f "$UP_KEY"
+    ok "created $UP_KEY"
+fi
+chmod 600 "$UP_KEY"; chown root:root "$UP_KEY"
+if [ -n "$UP_HOST" ] && [ -n "$UP_KH" ] && [ ! -s "$UP_KH" ]; then
+    if ssh-keyscan -T 10 -t ed25519 "$UP_HOST" 2>/dev/null > "$UP_KH" && [ -s "$UP_KH" ]; then
+        warn "recorded $UP_HOST host key in $UP_KH - check: $(ssh-keygen -lf "$UP_KH" | awk '{print $2}')"
+    else
+        rm -f "$UP_KH"; warn "could not reach $UP_HOST:22 to record its host key"
+    fi
+fi
+if [ "$(ini upload enabled)" = true ]; then
+    if echo pwd | timeout 60 sftp -b - -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o IdentitiesOnly=yes -i "$UP_KEY" ${UP_KH:+-o UserKnownHostsFile="$UP_KH"} \
+            "$UP_USER@$UP_HOST" >/dev/null 2>&1; then
+        ok "sftp $UP_USER@$UP_HOST works"
+    else
+        warn "sftp $UP_USER@$UP_HOST failed - is this key in the dashboard's authorized_keys?"
+    fi
+else
+    ok "upload disabled ([upload] enabled = false)"
+fi
+echo "  public key for the dashboard's purge-upload authorized_keys:"
+echo "    $(cat "$UP_KEY.pub")"
+
 if [ "$CHECK" = 1 ] && grep -q '^TRACE_API_PASSWORD=.' "$ETC/env"; then
     echo "== live check (dry run, no email, nothing deleted)"
     if ( set -a; . "$ETC/env"; set +a

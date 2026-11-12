@@ -65,6 +65,36 @@ What tracevm05 and tracevm06 have (checked 2026-11-06; tracevm01–04 not checke
   them (403). Ask networking to allow the chosen VM in the proxy ACL, as they
   did for trace-dev.
 
+## Dashboard upload (file lists on /admin/scratch-purge)
+
+Each run writes `reports/deletion_list_YYYY-MM-DD.csv.gz`, which lists every file
+the run handled and every file the next run will delete. Columns: `status`
+(deleted, would_delete, skipped, gone, tomorrow), `path`, `owner`, `size_bytes`,
+`created`, `eligible_after`, `reason`. A small `.json` summary sits next to it.
+With `[upload] enabled = true`, the run sends the CSV, the text report and the
+JSON to the dashboard by sftp. The dashboard lists runs at `/admin/scratch-purge`
+and has a CSV download plus a preview of the first 1,000 rows.
+
+- Purge host: `install.sh` creates `/etc/scratch-purge/upload_key` and records
+  the dashboard's host key in `/etc/scratch-purge/upload_known_hosts`. Check
+  the fingerprint it prints against `ssh-keygen -lf
+  /etc/ssh/ssh_host_ed25519_key.pub` on the dashboard. It also prints the
+  public key.
+- Dashboard (already set up): account `purge-upload`, password locked. Add the
+  purge host's public key to `~purge-upload/.ssh/authorized_keys`, restricted
+  to sftp in the upload directory:
+  ```
+  restrict,command="/usr/libexec/openssh/sftp-server -d /var/lib/scratch-purge-reports -u 027" ssh-ed25519 AAAA... scratch-purge@HOST
+  ```
+- `/var/lib/scratch-purge-reports` (owner purge-upload, group apache, mode 2750,
+  SELinux type `httpd_sys_content_t`) is created by
+  `/etc/tmpfiles.d/scratch-purge-reports.conf`. That file also deletes uploads
+  more than **365 days** old (by mtime). The purge host keeps its own copies in
+  `reports/` and the full `deleted.tsv` log indefinitely.
+- An upload failure makes the run exit 1 but changes nothing else. Re-send
+  with a manual run: `--dry-run --upload` (manual runs don't upload without
+  `--upload`).
+
 ## Host requirements
 
 - `catalog_root` NFS-mounted at `local_root`, with root able to delete files
@@ -82,6 +112,8 @@ What tracevm05 and tracevm06 have (checked 2026-11-06; tracevm01–04 not checke
 - `/etc/scratch-purge/env`: `TRACE_API_PASSWORD=...` (and `SMTP_PASSWORD`), mode 600
 - `/var/lib/scratch-purge/deleted.tsv`: every deletion (time, owner, size, created, path)
 - `/var/lib/scratch-purge/reports/report_YYYY-MM-DD.txt`: the report from each daily run
+- `/var/lib/scratch-purge/reports/deletion_list_YYYY-MM-DD.csv.gz` / `.json`: full file list and summary
+- `/etc/scratch-purge/upload_key`, `upload_known_hosts`: sftp key and host key for the dashboard upload
 - `/var/lib/scratch-purge/state.json`: date of the last completed run
 - `journalctl -u scratch-purge`: run logs
 

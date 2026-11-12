@@ -39,3 +39,16 @@ smtp_user =
 timezone = America/New_York
 attach_gzip_over_mb = 8
 attach_max_mb = 20
+
+[upload]
+# Copy each daily run's file list (deletion_list_YYYY-MM-DD.csv.gz + .json) and report
+# to the dashboard (sftp, key auth), shown at /admin/scratch-purge. A failed upload
+# makes the run exit 1 but changes nothing else; files stay in state_dir/reports/.
+enabled = false
+host = trace-vast-dashboard.wec.local.cmu.edu
+user = purge-upload
+remote_dir = /var/lib/scratch-purge-reports
+# install.sh creates the key and records the host key here
+ssh_key = /etc/scratch-purge/upload_key
+known_hosts = /etc/scratch-purge/upload_known_hosts
+timeout = 600
