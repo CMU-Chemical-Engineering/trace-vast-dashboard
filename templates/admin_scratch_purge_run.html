@@ -8,7 +8,7 @@
         <h1>Scratch purge {{ day }}</h1>
         <p class="text-muted">
             {% if meta %}Run {{ meta.run_at }} on {{ meta.host }} &middot; {{ meta.catalog_root }} &middot;
-            {% if meta.dry_run %}<span class="badge bg-secondary">dry run</span>{% else %}<span class="badge bg-danger">delete</span>{% endif %}{% endif %}
+            {% if meta.dry_run %}<span class="badge bg-secondary">dry run</span>{% if meta.catalog_only %} <span class="badge bg-info text-dark" title="Not checked on disk">Catalog only</span>{% endif %}{% else %}<span class="badge bg-danger">delete</span>{% endif %}{% endif %}
         </p>
     </div>
     <div class="col-md-4 text-end d-flex align-items-start justify-content-end gap-2">

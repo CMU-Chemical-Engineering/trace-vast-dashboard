@@ -252,8 +252,22 @@ def open_parent(root_fd, dirs):
 
 def delete_files(eligible, cfg, dry_run, deletion_log):
     catalog_root = cfg.get('catalog', 'catalog_root')
-    local_root   = cfg.get('purge', 'local_root').rstrip('/')
+    local_root   = cfg.get('purge', 'local_root', fallback='').rstrip('/')
     cap          = cfg.getint('purge', 'max_delete_per_run', fallback=0)
+
+    if not local_root:
+        # Catalog-only report: scratch isn't mounted here, so nothing is checked on
+        # disk and nothing can be deleted. Every eligible file is listed as would_delete.
+        if not dry_run:
+            raise RuntimeError("local_root is blank (Catalog-only report) but delete = true; "
+                               "refusing to run")
+        stats = defaultdict(int)
+        for item in eligible:
+            item['status'] = 'would_delete'
+            stats['would_delete'] += 1
+            stats['would_delete_bytes'] += item['size']
+        log.info("Catalog-only report: %d file(s) not checked on disk", len(eligible))
+        return stats, []
 
     if not os.path.isdir(local_root):
         raise RuntimeError(f"local_root {local_root} is not a directory (mount missing?)")
@@ -374,6 +388,9 @@ def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_ru
         f"Path: {cfg.get('catalog', 'catalog_root')}    Times: {tz.key}",
         "",
     ]
+    if not cfg.get('purge', 'local_root', fallback='').strip():
+        header.insert(4, "Catalog-only report: scratch is not mounted on this host, so files were "
+                         "not checked on disk and nothing was deleted.")
     skipped_items = [i for i, _ in skipped]
     skipped_ids = {id(i) for i in skipped_items}
     done = [i for i in today if id(i) not in skipped_ids]
@@ -559,6 +576,7 @@ def run(args, cfg):
         with open(json_path + '.tmp', 'w') as fh:
             json.dump({'date': day, 'run_at': now.isoformat(), 'host': os.uname().nodename,
                        'catalog_root': cfg.get('catalog', 'catalog_root'), 'dry_run': dry_run,
+                       'catalog_only': not cfg.get('purge', 'local_root', fallback='').strip(),
                        'max_age_days': max_age.days, 'next_run': next_run.isoformat(),
                        'summary': summary}, fh, indent=1)
         os.replace(json_path + '.tmp', json_path)

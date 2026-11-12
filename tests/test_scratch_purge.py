@@ -236,6 +236,20 @@ class TestDelete(unittest.TestCase):
             self.run_delete([self.item('u/a', a), self.item('u/b', b)])
         self.assertTrue(os.path.exists(a) and os.path.exists(b))
 
+    def test_blank_local_root_lists_without_touching_disk(self):
+        self.cfg['purge']['local_root'] = ''
+        p = self.make('u/a.dat')
+        items = [self.item('u/a.dat', p), self.item('u/missing.dat', p)]
+        stats, skipped, logtxt = self.run_delete(items, dry=True)
+        self.assertEqual((stats['would_delete'], skipped, logtxt), (2, {}, ''))
+        self.assertEqual({i['status'] for i in items}, {'would_delete'})
+        self.assertTrue(os.path.exists(p))
+
+    def test_blank_local_root_refuses_delete(self):
+        self.cfg['purge']['local_root'] = ''
+        with self.assertRaises(RuntimeError):
+            self.run_delete([], dry=False)
+
     def test_missing_local_root_refused(self):
         self.cfg['purge']['local_root'] = os.path.join(self.tmp.name, 'not_mounted')
         with self.assertRaises(RuntimeError):
