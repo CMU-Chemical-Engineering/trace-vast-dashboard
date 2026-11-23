@@ -286,6 +286,7 @@ def admin_quotas():
     # their pages at /admin/quota/<id> still work.
     hidden = {n.strip().lower() for n in config.get('admin', 'hidden_quotas', _HIDDEN_QUOTAS).split(',') if n.strip()}
     quotas = [q for q in get_all_quotas() if _quota_label(q).lower() not in hidden]
+    quotas.sort(key=lambda q: (-(q['usage_pct'] or 0), q['path'] or ''))     # fullest first
     return render_template('admin_quotas.html', current_user=current_user,
                            debug_mode=app.debug, quotas=quotas)
 
