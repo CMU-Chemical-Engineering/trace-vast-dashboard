@@ -267,6 +267,9 @@ def scratch():
                            heading='Scratch Quota')
 
 
+_HIDDEN_QUOTAS = 'cmu14, cmustaff, eceitstest, gpggrp, trialusers, trace-dev, pscstaff'
+
+
 @app.route('/admin/quotas')
 def admin_quotas():
     """Admin quota list — all VAST quotas, restricted to admin_group members."""
@@ -279,7 +282,10 @@ def admin_quotas():
         logger.warning(f"User '{current_user}' attempted to access /admin/quotas without permission")
         abort(403, "You do not have permission to view this page.")
 
-    quotas = get_all_quotas()
+    # Staff/test quotas left off the list ([admin] hidden_quotas, comma-separated short names);
+    # their pages at /admin/quota/<id> still work.
+    hidden = {n.strip().lower() for n in config.get('admin', 'hidden_quotas', _HIDDEN_QUOTAS).split(',') if n.strip()}
+    quotas = [q for q in get_all_quotas() if _quota_label(q).lower() not in hidden]
     return render_template('admin_quotas.html', current_user=current_user,
                            debug_mode=app.debug, quotas=quotas)
 
