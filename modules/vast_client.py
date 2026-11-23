@@ -442,6 +442,30 @@ def get_scratch_quota():
         return None
 
 
+def summarize_quota(q):
+    """One row of the All Quotas table from a raw VAST quota dict."""
+    hard_limit = q.get('hard_limit')
+    used_effective = q.get('used_effective_capacity') or q.get('used_effective')
+    api_pct = q.get('percent_capacity')
+    if api_pct is not None:
+        usage_pct = float(api_pct)
+    elif hard_limit and used_effective:
+        usage_pct = used_effective / hard_limit * 100
+    else:
+        usage_pct = 0
+    return {
+        'id': q.get('id'),
+        'name': q.get('name'),
+        'path': q.get('path'),
+        'hard_limit': hard_limit,
+        'hard_limit_fmt': format_bytes(hard_limit),
+        'used_effective': used_effective,
+        'used_effective_fmt': format_bytes(used_effective),
+        'usage_pct': round(usage_pct, 1),
+        'state': q.get('state'),
+    }
+
+
 def get_all_quotas():
     """
     Return all VAST quotas with basic usage stats for the admin list view.
@@ -452,28 +476,7 @@ def get_all_quotas():
     try:
         client = get_vast_client()
         quotas = client.quotas.get()
-        results = []
-        for q in quotas:
-            hard_limit = q.get('hard_limit')
-            used_effective = q.get('used_effective_capacity') or q.get('used_effective')
-            api_pct = q.get('percent_capacity')
-            if api_pct is not None:
-                usage_pct = float(api_pct)
-            elif hard_limit and used_effective:
-                usage_pct = used_effective / hard_limit * 100
-            else:
-                usage_pct = 0
-            results.append({
-                'id': q.get('id'),
-                'name': q.get('name'),
-                'path': q.get('path'),
-                'hard_limit': hard_limit,
-                'hard_limit_fmt': format_bytes(hard_limit),
-                'used_effective': used_effective,
-                'used_effective_fmt': format_bytes(used_effective),
-                'usage_pct': round(usage_pct, 1),
-                'state': q.get('state'),
-            })
+        results = [summarize_quota(q) for q in quotas]
         results.sort(key=lambda x: x['path'] or '')
         return results
     except Exception as e:

@@ -1,0 +1,9 @@
+{# "Data as of" line for pages built from the quota cache (scripts/collect_quotas.py, every 10 min) #}
+{% if quota_data %}
+{% set age_min = ((now_ts - quota_data.built_at) / 60)|round|int %}
+{% set failed = quota_data.last_error and (quota_data.last_attempt_at or 0) >= quota_data.built_at %}
+<p class="small {{ 'text-danger' if failed or age_min > 30 else 'text-muted' }} mb-2">
+    Data as of {{ quota_data.built_at|localtime }} ({{ 'just now' if age_min < 1 else age_min ~ ' min ago' }}), refreshed from VAST every 10 minutes.
+    {% if failed %}The last refresh failed: {{ quota_data.last_error }}{% elif age_min > 30 %}Refreshes have stopped; check <code>systemctl status quota-cache.timer</code>.{% endif %}
+</p>
+{% endif %}

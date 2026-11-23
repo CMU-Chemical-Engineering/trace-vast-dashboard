@@ -24,6 +24,7 @@
     <div class="col-md-12">
         <h1>All Quotas</h1>
         <p class="lead text-muted">{{ quotas|length }} quota{{ 's' if quotas|length != 1 }} — click a row for the full report; click a column header to sort</p>
+        {% include "_data_age.html" %}
     </div>
 </div>
 

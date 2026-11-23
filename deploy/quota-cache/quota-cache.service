@@ -1,0 +1,14 @@
+[Unit]
+Description=Pull VAST quotas and capacity breakdowns for the quota dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=apache
+Group=apache
+WorkingDirectory=/opt/vast-quota-web
+Environment=PYTHONPATH=/opt/vast-quota-web:/usr/local/lib64/python3.9/site-packages:/usr/local/lib/python3.9/site-packages
+ExecStart=/usr/bin/python3 /opt/vast-quota-web/scripts/collect_quotas.py
+TimeoutStartSec=8min
+Nice=5

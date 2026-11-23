@@ -157,8 +157,12 @@
                             </div>
                             {# Capacity estimate (VAST Capacity API): shown for comparison, may be removed #}
                             {% if quota.used_logical_bytes %}
-                            <div title="Estimated size of the data under this path, from VAST's capacity estimates. Recalculated periodically, so it can differ from the quota usage above, which is what counts against the limit.">
-                                <div class="text-muted small text-uppercase" style="letter-spacing: 0.05em;">Capacity estimate <span aria-hidden="true">&#9432;</span></div>
+                            <div>
+                                <div class="text-muted small text-uppercase" style="letter-spacing: 0.05em;">Capacity estimate
+                                    <button type="button" class="info-btn" aria-label="What is the capacity estimate?"
+                                            data-bs-toggle="popover" data-bs-title="Capacity estimate"
+                                            data-bs-content="VAST's cached size of the data under this path (logical bytes), from its capacity monitoring. VAST refreshes it in the background, so it can lag behind the quota usage above, which is exact and is what counts against the limit.">&#9432;</button>
+                                </div>
                                 <div class="fs-5 fw-semibold">{{ quota.used_logical }}</div>
                             </div>
                             {% endif %}
@@ -183,9 +187,9 @@
                 {% if quota.capacity_breakdown %}
                 <h5 class="mt-4">
                     Usage by Directory
-                    <span data-bs-toggle="tooltip" data-bs-placement="right"
-                          data-bs-title="Physical disk usage and logical data size by directory"
-                          style="cursor: help;">ℹ️</span>
+                    <button type="button" class="info-btn" aria-label="About usage by directory"
+                            data-bs-toggle="popover" data-bs-placement="right" data-bs-title="Usage by directory"
+                            data-bs-content="Size of each subdirectory from VAST's capacity monitoring (the same source as the capacity estimate), so the rows can add up to slightly more or less than the quota usage.">&#9432;</button>
                 </h5>
 
                 {% if quota.capacity_breakdown.subdirectories %}
@@ -362,9 +366,7 @@
 
 <div class="row mt-4">
     <div class="col-md-12">
-        <p class="text-muted">
-            <small>Last updated: {{ "now"|string }}</small>
-        </p>
+        {% include "_data_age.html" %}
     </div>
 </div>
 {% endblock %}

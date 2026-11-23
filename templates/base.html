@@ -15,6 +15,9 @@
         .status-critical { color: #dc3545; }
         /* Sortable tables: <table class="js-sortable">, <th class="sortable" data-type="num|text">,
            optional data-sort="<raw value>" on cells */
+        .info-btn { border: 0; background: none; padding: 0 .15rem; color: #0d6efd; font-size: .9em;
+                    line-height: 1; vertical-align: baseline; cursor: pointer; }
+        .info-btn:hover, .info-btn:focus { color: #0a58ca; }
         table.js-sortable th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
         table.js-sortable th.sortable::after { content: " \2195"; color: #adb5bd; font-size: .8em; }
         table.js-sortable th.sortable[aria-sort="ascending"]::after { content: " \25B2"; color: inherit; }
@@ -96,6 +99,13 @@
                 th.addEventListener('click', sort);
                 th.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sort(); } });
             });
+        });
+    </script>
+    <script>
+        // Info icons: <button class="info-btn" data-bs-toggle="popover" data-bs-content="...">. Click to open,
+        // click anywhere else to close.
+        document.querySelectorAll('[data-bs-toggle="popover"]').forEach(function (el) {
+            new bootstrap.Popover(el, {trigger: 'focus', placement: el.dataset.bsPlacement || 'top'});
         });
     </script>
     {% block scripts %}{% endblock %}

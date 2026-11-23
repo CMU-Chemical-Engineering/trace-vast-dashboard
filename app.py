@@ -5,12 +5,15 @@ sys.path.insert(0, '/opt/vast-quota-web')
 from flask import Flask, render_template, request, redirect, url_for, abort
 from modules.auth import get_current_user, login_required
 from modules.grouper_client import user_in_grouper_group
-from modules.vast_client import get_quota_for_user, get_scratch_quota, get_all_quotas, get_quota_by_id
+# Pages read quota data from the collector's file (scripts/collect_quotas.py), not VAST directly
+from modules.quota_store import (get_quota_for_user, get_scratch_quota, get_all_quotas,
+                                 get_quota_by_id, snapshot_info)
 from modules.formatting import format_bytes, calculate_percentage
 import config
 import json
 import logging
 import re
+import time
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'dev-secret-key-change-in-production'
@@ -97,7 +100,8 @@ def _nav_context():
     except Exception as e:                      # never break a page over the menu
         logger.warning(f"Admin check failed for {user}: {e}")
         admin = False
-    return {'nav_user': user, 'nav_admin': admin, 'nav_endpoint': request.endpoint}
+    return {'nav_user': user, 'nav_admin': admin, 'nav_endpoint': request.endpoint,
+            'quota_data': snapshot_info(), 'now_ts': time.time()}
 
 
 def _format_quota_for_display(quota):
@@ -322,7 +326,6 @@ def admin_quota_detail(quota_id):
 # Scratch age summary: the Catalog query takes over a minute (longer than the
 # Apache timeout), so it runs in a background thread and the page polls.
 # Keyed by days. The Catalog itself only refreshes every 30 min.
-import time
 
 # Built every 12 hours by scratch-summary.timer (scripts/build_scratch_summary.py);
 # this page only reads the file, so it loads instantly and never queries the Catalog.
