@@ -1,0 +1,9 @@
+[Unit]
+Description=Build the scratch age summary every 12 hours (00:30, 12:30)
+
+[Timer]
+OnCalendar=*-*-* 00,12:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

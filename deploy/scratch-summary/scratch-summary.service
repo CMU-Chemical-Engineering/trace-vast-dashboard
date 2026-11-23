@@ -1,0 +1,14 @@
+[Unit]
+Description=Build the /trace/scratch age summary for the dashboard (/admin/scratch-files)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=apache
+Group=apache
+WorkingDirectory=/opt/vast-quota-web
+Environment=PYTHONPATH=/opt/vast-quota-web:/usr/local/lib64/python3.9/site-packages:/usr/local/lib/python3.9/site-packages
+ExecStart=/usr/bin/python3 /opt/vast-quota-web/scripts/build_scratch_summary.py
+Nice=10
+TimeoutStartSec=1h

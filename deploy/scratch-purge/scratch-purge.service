@@ -1,5 +1,5 @@
 [Unit]
-Description=Purge scratch files more than 29 days after creation (VAST Catalog) and email report
+Description=Purge scratch files more than 30 days after creation (VAST Catalog) and email report
 After=network-online.target remote-fs.target
 Wants=network-online.target
 

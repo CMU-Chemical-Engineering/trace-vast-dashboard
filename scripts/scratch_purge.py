@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Purge scratch files more than N days (default 29) after creation, and email a
+Purge scratch files more than N days (default 30) after creation, and email a
 report of what was deleted today and what will be deleted tomorrow.
 
 Creation time comes from the VAST Catalog (VMS API bigcatalogconfig/query_data):
@@ -382,7 +382,7 @@ def owner_summary(items):
 
 
 def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_run):
-    max_days = cfg.getint('purge', 'max_age_days', fallback=29)
+    max_days = cfg.getint('purge', 'max_age_days', fallback=30)
     verb = "WOULD BE DELETED (dry run / delete = false)" if dry_run else "DELETED"
     local_now, local_next = now.astimezone(tz), next_run.astimezone(tz)
     header = [
@@ -536,7 +536,7 @@ def upload_reports(cfg, files):
 
 def run(args, cfg):
     tz       = ZoneInfo(cfg.get('report', 'timezone', fallback='America/New_York'))
-    max_age  = timedelta(days=cfg.getint('purge', 'max_age_days', fallback=29))
+    max_age  = timedelta(days=cfg.getint('purge', 'max_age_days', fallback=30))
     run_hour = cfg.getint('purge', 'run_hour', fallback=2)
     if args.now:
         now = datetime.fromisoformat(args.now)

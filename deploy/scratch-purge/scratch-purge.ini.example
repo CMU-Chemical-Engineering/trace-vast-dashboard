@@ -19,7 +19,7 @@ catalog_root = /trace/scratch
 local_root = /trace/scratch
 # Blank = Catalog-only report (scratch not mounted on this host): files aren't
 # checked on disk, nothing is deleted, and delete = true is refused.
-max_age_days = 29
+max_age_days = 30
 # Local hour of the daily run (must match the timer's first OnCalendar)
 run_hour = 2
 # false = report only (nothing is deleted)

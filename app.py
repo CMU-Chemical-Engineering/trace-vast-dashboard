@@ -5,7 +5,7 @@ sys.path.insert(0, '/opt/vast-quota-web')
 from flask import Flask, render_template, request, redirect, url_for, abort
 from modules.auth import get_current_user, login_required
 from modules.grouper_client import user_in_grouper_group
-from modules.vast_client import get_quota_for_user, get_scratch_quota, get_all_quotas, get_quota_by_id, get_scratch_age_summary
+from modules.vast_client import get_quota_for_user, get_scratch_quota, get_all_quotas, get_quota_by_id
 from modules.formatting import format_bytes, calculate_percentage
 import config
 import json
@@ -41,6 +41,12 @@ if _debug:
 
 logging.basicConfig(level=log_level, format=log_format, handlers=handlers)
 logger = logging.getLogger(__name__)
+
+
+@app.template_filter('localtime')
+def _localtime_filter(ts):
+    from datetime import datetime
+    return datetime.fromtimestamp(ts).astimezone().strftime('%a %b %d %H:%M %Z')
 
 
 @app.template_filter('filesize')
@@ -270,95 +276,88 @@ def admin_quota_detail(quota_id):
 # Scratch age summary: the Catalog query takes over a minute (longer than the
 # Apache timeout), so it runs in a background thread and the page polls.
 # Keyed by days. The Catalog itself only refreshes every 30 min.
-import threading
 import time
-_SCRATCH_SUMMARY_TTL = 1800
-_scratch_summary = {}        # days -> {'rows', 'built_at', 'error', 'running', 'started_at'}
-_scratch_summary_lock = threading.Lock()
+
+# Built every 12 hours by scratch-summary.timer (scripts/build_scratch_summary.py);
+# this page only reads the file, so it loads instantly and never queries the Catalog.
+_SUMMARY_FILE = config.get('scratch_summary', 'file', '/var/lib/vast-quota-web/scratch_summary.json')
+_SUMMARY_INTERVAL_H = config.getint('scratch_summary', 'interval_hours', 12)
+_SUMMARY_HOURS = (0, 12)        # local build times (HH:30), must match scratch-summary.timer
+_summary_cache = {'mtime': None, 'data': None}
 
 
-def _build_scratch_summary(days):
+def _load_scratch_summary():
+    """Saved summary dict, or None if no build has run yet. Re-read only when the file changes."""
     try:
-        rows, error = get_scratch_age_summary(days), None
-    except Exception as e:
-        logger.error(f"Error building scratch age summary: {e}", exc_info=True)
-        rows, error = None, str(e)
-    with _scratch_summary_lock:
-        entry = _scratch_summary[days]
-        entry.update(running=False, error=error, built_at=time.time())
-        if rows is not None:
-            entry['rows'] = rows
+        mtime = os.path.getmtime(_SUMMARY_FILE)
+    except OSError:
+        return None
+    if mtime != _summary_cache['mtime']:
+        try:
+            with open(_SUMMARY_FILE, encoding='utf-8') as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as e:
+            logger.error(f"Unreadable scratch summary {_SUMMARY_FILE}: {e}")
+            return _summary_cache['data']
+        _summary_cache.update(mtime=mtime, data=data)
+    return _summary_cache['data']
 
 
-def _get_scratch_summary(days, refresh=False):
-    """Return the cache entry for `days`, starting a background build if stale."""
-    with _scratch_summary_lock:
-        entry = _scratch_summary.setdefault(days, {'rows': None, 'built_at': 0,
-                                                   'error': None, 'running': False})
-        stale = refresh or time.time() - entry['built_at'] > _SCRATCH_SUMMARY_TTL
-        if stale and not entry['running']:
-            entry.update(running=True, started_at=time.time())
-            threading.Thread(target=_build_scratch_summary, args=(days,), daemon=True).start()
-        return dict(entry)
+def _next_summary_build(now):
+    from datetime import datetime, timedelta
+    t = datetime.fromtimestamp(now)
+    for day in (0, 1):
+        for h in _SUMMARY_HOURS:
+            cand = (t + timedelta(days=day)).replace(hour=h, minute=30, second=0, microsecond=0)
+            if cand > t:
+                return cand.timestamp()
+    return None
 
 
 @app.route('/admin/scratch-files')
 def admin_scratch_files():
-    """Admin view: per-user scratch usage split at N days old (by creation time)."""
-    current_user = get_current_user()
-
-    if not app.debug and not current_user:
-        abort(403, "Authentication failed - REMOTE_USER not set")
-
-    if not app.debug and not _check_admin_access(current_user):
-        logger.warning(f"User '{current_user}' attempted to access /admin/scratch-files without permission")
-        abort(403, "You do not have permission to view this page.")
-
-    try:
-        days = int(request.args.get('days', '30'))
-        if not (1 <= days <= 365):
-            raise ValueError
-    except ValueError:
-        return render_template('admin_scratch_files.html', current_user=current_user,
-                               debug_mode=app.debug, days=30, rows=None, entry=None,
-                               error="Please enter a number of days between 1 and 365.")
-
-    refresh = request.args.get('refresh') == '1'
-    if refresh:
-        logger.info(f"Admin '{current_user}' refreshed scratch age summary ({days}d)")
-    entry = _get_scratch_summary(days, refresh=refresh)
-    rows  = entry['rows']
+    """Admin view: per-user scratch usage split at N days old (by creation time), built every 12 h."""
+    current_user = _require_admin('/admin/scratch-files')
+    data = _load_scratch_summary() or {}
+    rows = data.get('rows')
+    days = data.get('days', config.getint('scratch_summary', 'days', 30))
 
     if request.args.get('export') == 'csv' and rows is not None:
         import csv, io
+        from datetime import datetime
         from flask import Response
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(['owner', 'group', f'files_{days}d_plus', f'bytes_{days}d_plus',
-                         f'files_under_{days}d', f'bytes_under_{days}d', 'total_bytes'])
+        writer.writerow(['owner', 'group', f'files_ge_{days}d', f'bytes_ge_{days}d',
+                         f'files_lt_{days}d', f'bytes_lt_{days}d', 'total_bytes'])
         for r in rows:
             writer.writerow([r['owner'], r['group'], r['old_files'], r['old_bytes'],
                              r['new_files'], r['new_bytes'], r['total_bytes']])
-        return Response(
-            out.getvalue(),
-            mimetype='text/csv',
-            headers={'Content-Disposition': f'attachment; filename=scratch_age_summary_{days}d.csv'}
-        )
+        built = datetime.fromtimestamp(data['built_at']).strftime('%Y-%m-%d_%H%M')
+        return Response(out.getvalue(), mimetype='text/csv',
+                        headers={'Content-Disposition':
+                                 f'attachment; filename=scratch_age_summary_{days}d_{built}.csv'})
 
     totals = None
     if rows:
         totals = {k: sum(r[k] for r in rows)
                   for k in ('old_files', 'old_bytes', 'new_files', 'new_bytes', 'total_bytes')}
-
+    now = time.time()
+    built_at = data.get('built_at')
+    stale = bool(built_at) and now - built_at > 1.5 * _SUMMARY_INTERVAL_H * 3600
+    failed = bool(data.get('last_error')) and (data.get('last_attempt_at') or 0) >= (built_at or 0)
     return render_template('admin_scratch_files.html',
                            current_user=current_user,
                            debug_mode=app.debug,
                            days=days,
                            rows=rows,
                            totals=totals,
-                           entry=entry,
-                           now=time.time(),
-                           error=entry['error'])
+                           summary=data,
+                           now=now,
+                           next_build=_next_summary_build(now),
+                           interval_h=_SUMMARY_INTERVAL_H,
+                           stale=stale,
+                           failed=failed)
 
 
 _PURGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'deploy', 'scratch-purge')

@@ -1,6 +1,6 @@
 # scratch-purge
 
-Deletes files in scratch more than 29 days after creation (VAST Catalog
+Deletes files in scratch more than 30 days after creation (VAST Catalog
 `creation_time`). Each run writes a report: what was deleted today, what was
 skipped, and what the next run will delete. Runs daily at 02:00 from a systemd
 timer, with a 03:00 fallback for the spring-forward DST day, when systemd skips
@@ -35,8 +35,8 @@ to also remove config and state.
 
 Start with `delete = false` (report only) and read a few reports in
 `/var/lib/scratch-purge/reports/` before you set it to true. Production
-`/trace/scratch` has about 850k files (9.8 TB) already past 29 days, so the
-first real run is a big one. `max_delete_per_run` is a safety cap: a run that
+`/trace/scratch` had about 4.3M files (17 TB) past 29 days on 2026-11-23, so
+the first real run is a big one. `max_delete_per_run` is a safety cap: a run that
 finds more eligible files than the cap deletes nothing.
 
 ## Where it must run (production)
