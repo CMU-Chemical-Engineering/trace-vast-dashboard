@@ -154,7 +154,8 @@ def _format_quota_for_display(quota):
         'inode_usage_percentage': f"{inode_usage_pct:.1f}" if inode_usage_pct > 0 else None,
         'usage_percentage': f"{usage_pct:.1f}",
         'drr': f"{drr:.2f}",
-        'remaining': format_bytes(hard_limit - used_logical) if hard_limit and used_logical else None,
+        # Same figure VAST enforces and the percentage uses (used_effective), not the Capacity API estimate
+        'remaining': format_bytes(max(hard_limit - used_effective, 0)) if hard_limit and used_effective is not None else None,
         'grace_period': quota.get('grace_period'),
         'capacity_breakdown': capacity_breakdown,
     }

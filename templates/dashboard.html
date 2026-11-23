@@ -131,7 +131,7 @@
                     {# Right: used/quota + bar + secondary stats #}
                     <div class="col-md-9">
                         <div class="d-flex align-items-baseline gap-1 mb-1">
-                            <span class="fs-3 fw-semibold">{{ quota.used_logical }} / {{ quota.hard_limit }}</span>
+                            <span class="fs-3 fw-semibold">{{ quota.used_effective }} / {{ quota.hard_limit }}</span>
                             <span class="text-muted">used</span>
                         </div>
                         <div class="progress mb-1" role="progressbar"
@@ -155,6 +155,13 @@
                                 <div class="text-muted small text-uppercase" style="letter-spacing: 0.05em;">Files</div>
                                 <div class="fs-5 fw-semibold">{{ quota.used_inodes }}</div>
                             </div>
+                            {# Capacity estimate (VAST Capacity API): shown for comparison, may be removed #}
+                            {% if quota.used_logical_bytes %}
+                            <div title="Estimated size of the data under this path, from VAST's capacity estimates. Recalculated periodically, so it can differ from the quota usage above, which is what counts against the limit.">
+                                <div class="text-muted small text-uppercase" style="letter-spacing: 0.05em;">Capacity estimate <span aria-hidden="true">&#9432;</span></div>
+                                <div class="fs-5 fw-semibold">{{ quota.used_logical }}</div>
+                            </div>
+                            {% endif %}
                         </div>
                     </div>
                 </div>
