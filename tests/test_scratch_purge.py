@@ -405,6 +405,43 @@ class TestRun(unittest.TestCase):
         self.assertEqual(self.run_upload(dry_run=True)[1], [])
         self.assertEqual(len(self.run_upload(dry_run=True, upload=True)[1]), 1)
 
+    def test_report_lists_capped_csv_complete(self):
+        now = datetime(2026, 11, 12, 9, tzinfo=ET).astimezone(timezone.utc)
+        nxt = sp.next_run_after(now, ET, 2)
+        cfg = configparser.ConfigParser()
+        cfg.read_dict({'catalog': {'catalog_root': ROOT}, 'purge': {'local_root': ''},
+                       'report': {'list_limit': '3'}})
+        items = [{'path': f"{ROOT}/u/f{n}", 'owner': 'alice', 'size': 1, 'status': 'would_delete',
+                  'created': now - timedelta(days=40), 'due': now - timedelta(days=11)}
+                 for n in range(10)]
+        text, _ = sp.build_report(items, [], {}, [], now, nxt, ET, cfg, True)
+        self.assertIn('f2', text)
+        self.assertNotIn('f3', text)
+        self.assertIn('first 3 of 10 shown', text)
+        out = os.path.join(self.tmp.name, 'l.csv.gz')
+        self.assertEqual(sp.write_file_list(out, items, [], ET)['would_delete']['files'], 10)
+
+    def test_email_attaches_report_and_csv_within_limit(self):
+        self.cfg['report'].update({'email': 'true', 'from_address': 'p@example.com',
+                                   'smtp_host': 'smtp.example', 'attach_max_mb': '1'})
+        sent = []
+
+        class FakeSMTP:
+            def __init__(self, *a, **kw): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def ehlo(self): pass
+            def starttls(self): pass
+            def send_message(self, msg): sent.append(msg)
+        args = sp.argparse.Namespace(now=None, dry_run=False, force=False, force_report=False,
+                                     no_email=False, to=None, catalog_file=self.rows,
+                                     dump_catalog=None, report_out=None, upload=False)
+        with mock.patch.object(sp.smtplib, 'SMTP', FakeSMTP):
+            self.assertEqual(sp.run(args, self.cfg), 0)
+        [msg] = sent
+        names = sorted(p.get_filename() for p in msg.iter_attachments())
+        self.assertTrue(names[0].endswith('.csv.gz') and names[1].endswith('.txt'), names)
+
     def test_second_run_same_day_is_noop(self):
         self.run_sched('false')
         with open(self.old, 'w') as fh:     # would be "deleted" again if the run repeated

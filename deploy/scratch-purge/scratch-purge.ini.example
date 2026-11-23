@@ -39,7 +39,9 @@ smtp_starttls = true
 # Leave blank for unauthenticated relay; otherwise set SMTP_PASSWORD in the env file
 smtp_user =
 timezone = America/New_York
-attach_gzip_over_mb = 8
+# Files listed per report section (0 = all). The deletion_list CSV always has every file.
+list_limit = 1000
+# Email attaches the report and the gzipped CSV while their total stays under this
 attach_max_mb = 20
 
 [upload]

@@ -406,7 +406,9 @@ def _purge_reports():
         day = meta.get('date', '')
         if not _DATE_RE.match(day):
             continue
-        meta['has_csv'] = os.path.exists(_purge_report_path(day, 'csv'))
+        csv_path = _purge_report_path(day, 'csv')
+        meta['has_csv'] = os.path.exists(csv_path)
+        meta['csv_gz_bytes'] = os.path.getsize(csv_path) if meta['has_csv'] else 0
         meta['has_txt'] = os.path.exists(_purge_report_path(day, 'txt'))
         runs.append(meta)
     return sorted(runs, key=lambda m: m['date'], reverse=True)
@@ -460,6 +462,18 @@ def admin_scratch_purge_csv(day):
                 yield chunk
     return Response(stream_with_context(gen()), mimetype='text/csv',
                     headers={'Content-Disposition': f'attachment; filename=scratch_purge_{day}.csv'})
+
+
+@app.route('/admin/scratch-purge/<day>/files.csv.gz')
+def admin_scratch_purge_csv_gz(day):
+    """Download one run's full file list as stored (gzipped CSV, ~9x smaller)."""
+    from flask import send_file
+    _require_admin('/admin/scratch-purge/csv.gz')
+    path = _purge_report_path(_valid_day(day), 'csv')
+    if not os.path.exists(path):
+        abort(404, f"No file list for {day}.")
+    return send_file(path, mimetype='application/gzip', as_attachment=True,
+                     download_name=f"scratch_purge_{day}.csv.gz")
 
 
 @app.route('/admin/scratch-purge/<day>/report.txt')

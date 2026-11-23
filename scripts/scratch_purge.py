@@ -352,12 +352,17 @@ def _delete_one(item, name, pfd, dry_run):
 # Report
 # ---------------------------------------------------------------------------
 
-def section(title, items, tz, reasons=None):
+def section(title, items, tz, reasons=None, limit=0):
+    """One report section; lists at most `limit` files (0 = all). The CSV has every file."""
     total = sum(i['size'] for i in items)
-    lines = [f"== {title}: {len(items)} file(s), {fmt_bytes(total)} ==", ""]
+    lines = [f"== {title}: {len(items):,} file(s), {fmt_bytes(total)} ==", ""]
     if items:
         lines.append(f"{'eligible after (local)':<22} {'created (local)':<20} {'owner':<12} {'size':>11}  path")
         for n, i in enumerate(items):
+            if limit and n >= limit:
+                lines.append(f"... first {limit:,} of {len(items):,} shown; every file is in the "
+                             "deletion_list CSV")
+                break
             line = (f"{i['due'].astimezone(tz):%Y-%m-%d %H:%M:%S}    "
                     f"{i['created'].astimezone(tz):%Y-%m-%d %H:%M:%S}  "
                     f"{i['owner']:<12} {fmt_bytes(i['size']):>11}  {printable(i['path'])}")
@@ -391,15 +396,17 @@ def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_ru
     if not cfg.get('purge', 'local_root', fallback='').strip():
         header.insert(4, "Catalog-only report: scratch is not mounted on this host, so files were "
                          "not checked on disk and nothing was deleted.")
+    limit = cfg.getint('report', 'list_limit', fallback=1000)
     skipped_items = [i for i, _ in skipped]
     skipped_ids = {id(i) for i in skipped_items}
     done = [i for i in today if id(i) not in skipped_ids]
     text = "\n".join(
         header
-        + section(f"{verb} TODAY ({local_now:%a %Y-%m-%d})", done, tz)
+        + section(f"{verb} TODAY ({local_now:%a %Y-%m-%d})", done, tz, limit=limit)
         + section("SKIPPED TODAY - changed since Catalog snapshot or unsafe path; retried next run",
-                  skipped_items, tz, [why for _, why in skipped])
-        + section(f"TO BE DELETED TOMORROW (next run {local_next:%a %Y-%m-%d %H:%M})", tomorrow, tz))
+                  skipped_items, tz, [why for _, why in skipped], limit=limit)
+        + section(f"TO BE DELETED TOMORROW (next run {local_next:%a %Y-%m-%d %H:%M})", tomorrow, tz,
+                  limit=limit))
 
     if dry_run:
         result = (f"{stats.get('would_delete', 0):,} file(s), "
@@ -417,27 +424,37 @@ def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_ru
                  f"{fmt_bytes(sum(i['size'] for i in tomorrow))} will be deleted."]
     for owner, (n, b) in owner_summary(tomorrow)[:20]:
         body.append(f"    {owner:<14} {n:>9,} files  {fmt_bytes(b):>11}")
-    body += ["", "Full file lists are in the attached text file."]
+    body += ["", "Attached: the report, and the full file list as gzipped CSV (if small enough "
+                 "to email; otherwise download it from the dashboard, /admin/scratch-purge)."]
     return text, "\n".join(body)
 
 
-def send_mail(cfg, recipients, subject, body, attachment=None):
-    """attachment = (text, filename) or None. Large attachments are gzipped or dropped."""
+def send_mail(cfg, recipients, subject, body, attachments=()):
+    """
+    attachments = [(path, filename)]. Files are attached in order until the total
+    would pass [report] attach_max_mb; the rest are named in the body instead.
+    """
     msg = EmailMessage()
     msg['From'] = cfg.get('report', 'from_address')
     msg['To'] = ', '.join(recipients)
     msg['Subject'] = subject
+    budget = cfg.getint('report', 'attach_max_mb', fallback=20) * 1_000_000
+    parts, left_out = [], []
+    for path, fname in attachments:
+        size = os.path.getsize(path)
+        if size > budget:
+            left_out.append(f"{fname} ({fmt_bytes(size)})")
+            continue
+        budget -= size
+        mtype = ('application', 'gzip') if fname.endswith('.gz') else ('text', 'plain')
+        with open(path, 'rb') as fh:
+            parts.append((fh.read(), fname, mtype))
+    if left_out:
+        body += (f"\n\nToo large to email: {', '.join(left_out)}. Saved on "
+                 f"{os.uname().nodename} under {cfg.get('purge', 'state_dir')}/reports/.")
     msg.set_content(body)
-    if attachment:
-        text, fname = attachment
-        data, mtype = text.encode('utf-8'), ('text', 'plain')
-        if len(data) > cfg.getint('report', 'attach_gzip_over_mb', fallback=8) * 1_000_000:
-            data, fname, mtype = gzip.compress(data), fname + '.gz', ('application', 'gzip')
-        if len(data) > cfg.getint('report', 'attach_max_mb', fallback=20) * 1_000_000:
-            msg.set_content(body + "\n\nAttachment too large to email; full report saved on "
-                            f"{os.uname().nodename} under {cfg.get('purge', 'state_dir')}/reports/.")
-        else:
-            msg.add_attachment(data, maintype=mtype[0], subtype=mtype[1], filename=fname)
+    for data, fname, mtype in parts:
+        msg.add_attachment(data, maintype=mtype[0], subtype=mtype[1], filename=fname)
 
     with smtplib.SMTP(cfg.get('report', 'smtp_host'), cfg.getint('report', 'smtp_port', fallback=587),
                       timeout=60) as smtp:
@@ -589,7 +606,9 @@ def run(args, cfg):
         try:
             send_mail(cfg, recipients(cfg, args),
                       f"[scratch purge] {cfg.get('catalog', 'catalog_root')} {local_now:%Y-%m-%d}",
-                      body, (text, f"scratch_purge_{local_now:%Y-%m-%d}.txt"))
+                      body, [(saved[1], f"scratch_purge_{local_now:%Y-%m-%d}.txt"),
+                             (saved[0], f"scratch_purge_{local_now:%Y-%m-%d}.csv.gz")]
+                      if saved else [])
         except Exception:
             log.exception("could not email the report (saved under %s/reports/)", state_dir)
             rc = 1

@@ -657,7 +657,8 @@ def get_scratch_age_summary(days=30, scratch_path=None):
         return totals
 
     with ThreadPoolExecutor(max_workers=2) as ex:
-        old_f, new_f = ex.submit(tally, 'lt'), ex.submit(tally, 'ge')
+        # old: age >= days (created at or before the cutoff); new: age < days
+        old_f, new_f = ex.submit(tally, 'le'), ex.submit(tally, 'gt')
         old, new = old_f.result(), new_f.result()
 
     owners = set(old) | set(new)
