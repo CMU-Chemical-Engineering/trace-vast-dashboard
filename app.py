@@ -64,22 +64,27 @@ def _filesize_filter(n):
     return format_bytes(n) if n else '0 B'
 
 
-_ADMIN_CACHE = {}           # user -> (checked_at, is_admin); the nav menu checks on every page
-_ADMIN_CACHE_TTL = 300
+_NAV_ADMIN_CACHE = {}       # user -> (checked_at, is_admin); only decides which nav links show
+_NAV_ADMIN_TTL = 300
 
 
 def _check_admin_access(user):
-    """Return True if user is in the configured admin Grouper group (cached 5 minutes)."""
+    """Return True if user is in the configured admin Grouper group. Uncached: used for access checks."""
     if not user:
         return False
     group = config.get('grouper', 'admin_group', '')
     if not group:
         return False
-    hit = _ADMIN_CACHE.get(user)
-    if hit and time.time() - hit[0] < _ADMIN_CACHE_TTL:
+    return user_in_grouper_group(user, group)
+
+
+def _nav_is_admin(user):
+    """Cached admin check for the navbar only (it runs on every page); never used to grant access."""
+    hit = _NAV_ADMIN_CACHE.get(user)
+    if hit and time.time() - hit[0] < _NAV_ADMIN_TTL:
         return hit[1]
-    ok = bool(user_in_grouper_group(user, group))
-    _ADMIN_CACHE[user] = (time.time(), ok)
+    ok = bool(_check_admin_access(user))
+    _NAV_ADMIN_CACHE[user] = (time.time(), ok)
     return ok
 
 
@@ -88,7 +93,7 @@ def _nav_context():
     """Navbar state for base.html: who is logged in and whether to show the Admin menu."""
     user = get_current_user()
     try:
-        admin = app.debug or _check_admin_access(user)
+        admin = app.debug or _nav_is_admin(user)
     except Exception as e:                      # never break a page over the menu
         logger.warning(f"Admin check failed for {user}: {e}")
         admin = False
