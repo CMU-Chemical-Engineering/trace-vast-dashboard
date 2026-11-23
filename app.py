@@ -49,19 +49,50 @@ def _localtime_filter(ts):
     return datetime.fromtimestamp(ts).astimezone().strftime('%a %b %d %H:%M %Z')
 
 
+@app.template_filter('isotime')
+def _isotime_filter(value):
+    """ISO-8601 string (any offset) -> local time like the localtime filter; bad values pass through."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime('%a %b %d %Y %H:%M %Z')
+    except (TypeError, ValueError):
+        return value
+
+
 @app.template_filter('filesize')
 def _filesize_filter(n):
-    return format_bytes(n or 0)
+    return format_bytes(n) if n else '0 B'
+
+
+_ADMIN_CACHE = {}           # user -> (checked_at, is_admin); the nav menu checks on every page
+_ADMIN_CACHE_TTL = 300
 
 
 def _check_admin_access(user):
-    """Return True if user is in the configured scratch access Grouper group."""
+    """Return True if user is in the configured admin Grouper group (cached 5 minutes)."""
     if not user:
         return False
     group = config.get('grouper', 'admin_group', '')
     if not group:
         return False
-    return user_in_grouper_group(user, group)
+    hit = _ADMIN_CACHE.get(user)
+    if hit and time.time() - hit[0] < _ADMIN_CACHE_TTL:
+        return hit[1]
+    ok = bool(user_in_grouper_group(user, group))
+    _ADMIN_CACHE[user] = (time.time(), ok)
+    return ok
+
+
+@app.context_processor
+def _nav_context():
+    """Navbar state for base.html: who is logged in and whether to show the Admin menu."""
+    user = get_current_user()
+    try:
+        admin = app.debug or _check_admin_access(user)
+    except Exception as e:                      # never break a page over the menu
+        logger.warning(f"Admin check failed for {user}: {e}")
+        admin = False
+    return {'nav_user': user, 'nav_admin': admin, 'nav_endpoint': request.endpoint}
 
 
 def _format_quota_for_display(quota):
@@ -124,6 +155,19 @@ def _format_quota_for_display(quota):
     }
 
 
+def _quota_label(q):
+    """Short name for a quota: VAST names are often just 'Quota for <path>'."""
+    name = q.get('name') or ''
+    if name.startswith('Quota for '):
+        name = name[len('Quota for '):]
+    if name and name == q.get('path'):
+        name = name.rstrip('/').split('/')[-1]
+    return name or q.get('path') or 'Quota'
+
+
+app.jinja_env.globals['quota_label'] = _quota_label
+
+
 @app.route('/')
 def landing():
     """Public landing page - no authentication required."""
@@ -140,8 +184,6 @@ def dashboard():
         logger.error("No REMOTE_USER set after Shibboleth authentication")
         abort(403, "Authentication failed - REMOTE_USER not set")
 
-    # Check if user wants to fetch quota data
-    fetch_quota = request.args.get('fetch', '').lower() == 'true'
     search_user = request.args.get('user', '').strip()
 
     # In production mode, ignore search_user (only allow in debug mode)
@@ -149,13 +191,9 @@ def dashboard():
         logger.warning(f"User {current_user} attempted to search for another user in production mode")
         search_user = ''
 
-    # If not fetching quota, show appropriate page
-    if not fetch_quota and not search_user:
-        if app.debug and not current_user:
-            return render_template('search_prompt.html')
-        has_admin_access = _check_admin_access(current_user)
-        return render_template('welcome.html', current_user=current_user,
-                               has_admin_access=has_admin_access)
+    # Debug mode with no login: ask whose quota to show. Otherwise show your own.
+    if not search_user and app.debug and not current_user:
+        return render_template('search_prompt.html')
 
     # Determine which user's quota to fetch
     if search_user:
@@ -224,7 +262,8 @@ def scratch():
                            displayed_user=None,
                            is_search=False,
                            debug_mode=app.debug,
-                           quota=quota_display)
+                           quota=quota_display,
+                           heading='Scratch Quota')
 
 
 @app.route('/admin/quotas')
@@ -270,7 +309,8 @@ def admin_quota_detail(quota_id):
                            is_search=False,
                            debug_mode=app.debug,
                            quota=quota_display,
-                           back_url='/admin/quotas')
+                           heading=_quota_label(quota_display),
+                           back_url='/admin/quotas', back_label='All quotas')
 
 
 # Scratch age summary: the Catalog query takes over a minute (longer than the
@@ -321,27 +361,6 @@ def admin_scratch_files():
     data = _load_scratch_summary() or {}
     rows = data.get('rows')
     days = data.get('days', config.getint('scratch_summary', 'days', 30))
-
-    if request.args.get('export') == 'csv' and rows is not None:
-        import csv, io
-        from datetime import datetime
-        from flask import Response
-        out = io.StringIO()
-        writer = csv.writer(out)
-        # Sizes in GB (decimal, like the table) so the column stays numeric and sortable
-        gb = lambda n: f"{n / 1e9:.2f}"
-        writer.writerow(['owner', 'group', f'files_ge_{days}d', f'size_ge_{days}d_GB',
-                         f'files_lt_{days}d', f'size_lt_{days}d_GB', 'total_GB'])
-        for r in rows:
-            writer.writerow([r['owner'], r['group'], r['old_files'], gb(r['old_bytes']),
-                             r['new_files'], gb(r['new_bytes']), gb(r['total_bytes'])])
-        writer.writerow(['TOTAL', '', sum(r['old_files'] for r in rows), gb(sum(r['old_bytes'] for r in rows)),
-                         sum(r['new_files'] for r in rows), gb(sum(r['new_bytes'] for r in rows)),
-                         gb(sum(r['total_bytes'] for r in rows))])
-        built = datetime.fromtimestamp(data['built_at']).strftime('%Y-%m-%d_%H%M')
-        return Response(out.getvalue(), mimetype='text/csv',
-                        headers={'Content-Disposition':
-                                 f'attachment; filename=scratch_age_summary_{days}d_{built}.csv'})
 
     totals = None
     if rows:
@@ -542,15 +561,27 @@ def health_check():
     """Health check endpoint (no auth required)."""
     return {'status': 'healthy'}, 200
 
+def _abort_message(e, default):
+    """The message passed to abort(), or `default` if it was Werkzeug's stock text."""
+    desc = getattr(e, 'description', '') or ''
+    stock = type(e).description if hasattr(type(e), 'description') else ''
+    return desc if desc and desc != stock else default
+
+
+@app.errorhandler(400)
+def bad_request(e):
+    return render_template('error.html', error_message=_abort_message(e, "Bad request."),
+                           show_back_button=True), 400
+
 @app.errorhandler(403)
 def forbidden(e):
-    return render_template('error.html', 
-                         error_message="Authentication required. Please log in."), 403
+    msg = _abort_message(e, "You do not have permission to view this page.")
+    return render_template('error.html', error_message=msg, show_back_button=True), 403
 
 @app.errorhandler(404)
 def not_found(e):
-    return render_template('error.html', 
-                         error_message="Page not found."), 404
+    return render_template('error.html', error_message=_abort_message(e, "Page not found."),
+                           show_back_button=True), 404
 
 @app.errorhandler(500)
 def internal_error(e):

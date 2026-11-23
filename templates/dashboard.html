@@ -43,11 +43,12 @@
 {% block content %}
 <div class="row no-print">
     <div class="col-md-12">
-        <h1 class="mt-4">Storage Quota Information</h1>
+        {% if back_url %}<a href="{{ back_url }}" class="d-inline-block mt-3 small">&larr; {{ back_label or 'Back' }}</a>{% endif %}
+        <h1 class="{{ 'mt-1' if back_url else 'mt-4' }}">{{ heading or 'My Quota' }}</h1>
         {% if is_search %}
-        <p class="lead">Quota information for: <strong>{{ displayed_user }}</strong> <a href="/dashboard" class="btn btn-sm btn-secondary ml-2">← Back to Dashboard</a></p>
+        <p class="lead">Quota for <strong>{{ displayed_user }}</strong> &middot; <code>{{ quota.path }}</code></p>
         {% else %}
-        <p class="lead">{{ quota.name }} <a href="{{ back_url | default('/dashboard') }}" class="btn btn-sm btn-secondary ml-2">← Back</a></p>
+        <p class="lead"><code>{{ quota.path }}</code></p>
         {% endif %}
 
         <div id="pdfToolbar" class="mb-3">
@@ -79,13 +80,13 @@
     <div class="col-md-12">
         <div class="card bg-light">
             <div class="card-body">
-                <h6 class="card-title">🔍 Search User Quota <span class="badge badge-warning">Debug Mode</span></h6>
-                <form method="get" action="/dashboard" class="form-inline">
-                    <input type="text" name="user" class="form-control mr-2" placeholder="Enter Andrew ID" required>
+                <h6 class="card-title">🔍 Search User Quota <span class="badge bg-warning text-dark">Debug Mode</span></h6>
+                <form method="get" action="/dashboard" class="d-flex flex-wrap gap-2">
+                    <input type="text" name="user" class="form-control w-auto" placeholder="Enter Andrew ID" required>
                     <input type="hidden" name="fetch" value="true">
                     <button type="submit" class="btn btn-primary">Search</button>
                     {% if is_search %}
-                    <a href="/dashboard" class="btn btn-outline-secondary ml-2">Clear</a>
+                    <a href="/dashboard" class="btn btn-outline-secondary">Clear</a>
                     {% endif %}
                 </form>
             </div>
@@ -106,7 +107,7 @@
                     <table class="table table-sm">
                         <tr><th>Path:</th><td><code>{{ quota.path }}</code></td></tr>
                         <tr><th>GUID:</th><td><code>{{ quota.guid }}</code></td></tr>
-                        <tr><th>State:</th><td><span class="badge bg-success">{{ quota.state }}</span></td></tr>
+                        <tr><th>State:</th><td>{% set st = (quota.state or '')|upper %}<span class="badge {{ 'bg-success' if st == 'OK' else ('bg-danger' if 'HARD' in st or 'BLOCK' in st else 'bg-warning text-dark') }}">{{ quota.state }}</span></td></tr>
                         {% if quota.cluster %}
                         <tr><th>Cluster:</th><td>{{ quota.cluster }}</td></tr>
                         {% endif %}
@@ -264,13 +265,14 @@
                     const subdirTable = document.getElementById('subdirTable');
                     const toggleIcon = document.getElementById('toggleIcon');
 
-                    subdirTable.addEventListener('show.bs.collapse', function () {
-                        toggleIcon.textContent = '▼';
-                    });
-
-                    subdirTable.addEventListener('hide.bs.collapse', function () {
-                        toggleIcon.textContent = '▶';
-                    });
+                    if (subdirTable && toggleIcon) {   // absent when there are no subdirectories
+                        subdirTable.addEventListener('show.bs.collapse', function () {
+                            toggleIcon.textContent = '▼';
+                        });
+                        subdirTable.addEventListener('hide.bs.collapse', function () {
+                            toggleIcon.textContent = '▶';
+                        });
+                    }
 
                     // Initialize Bootstrap 5 tooltips
                     document.addEventListener('DOMContentLoaded', function () {

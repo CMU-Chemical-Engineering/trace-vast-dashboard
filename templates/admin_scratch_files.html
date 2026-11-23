@@ -11,19 +11,12 @@
 
 {% block content %}
 <div class="row mt-4">
-    <div class="col-md-6">
+    <div class="col-12">
         <h1>Scratch Age &amp; Purge</h1>
         <p class="lead text-muted">
-            Space used in <code>/trace/scratch</code> per user, split at {{ days }} days old by file creation time, and the daily purge runs.
+            Space used in <code>/trace/scratch</code> per user, split at {{ days }} days old by file creation time,
+            and what the daily purge deleted.
         </p>
-    </div>
-    <div class="col-md-6 text-end d-flex flex-wrap align-items-start justify-content-end gap-2">
-        {% if rows is not none %}
-        <a href="/admin/scratch-files?export=csv" class="btn btn-outline-success"
-           title="This table (one row per user), sizes in GB">Summary CSV</a>
-        {% endif %}
-        <a href="/admin/scratch-purge/install" class="btn btn-outline-secondary">Install instructions</a>
-        <a href="/admin/quotas" class="btn btn-outline-secondary">&larr; Back to Quotas</a>
     </div>
 </div>
 
@@ -53,16 +46,20 @@
         {% if rows %}
         <div class="card shadow-sm">
             <div class="table-responsive">
-                <table class="table table-sm table-hover mb-0" id="summaryTable">
+                <table class="table table-sm table-hover mb-0 js-sortable" id="summaryTable">
                     <thead class="table-light">
                         <tr>
-                            <th>Owner</th>
-                            <th>Group</th>
-                            <th class="num">&gt;= {{ days }}d size</th>
-                            <th class="num">&gt;= {{ days }}d files</th>
-                            <th class="num">&lt; {{ days }}d size</th>
-                            <th class="num">&lt; {{ days }}d files</th>
-                            <th class="num">Total size</th>
+                            <th rowspan="2" class="sortable align-bottom" data-type="text">Owner</th>
+                            <th rowspan="2" class="sortable align-bottom" data-type="text">Group</th>
+                            <th colspan="2" class="text-center border-start">{{ days }} days or older</th>
+                            <th colspan="2" class="text-center border-start">Under {{ days }} days</th>
+                            <th rowspan="2" class="num sortable align-bottom border-start" data-type="num" data-col="6">Total size</th>
+                        </tr>
+                        <tr>
+                            <th class="num sortable border-start" data-type="num" data-col="2">Size</th>
+                            <th class="num sortable" data-type="num" data-col="3">Files</th>
+                            <th class="num sortable border-start" data-type="num" data-col="4">Size</th>
+                            <th class="num sortable" data-type="num" data-col="5">Files</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -70,22 +67,22 @@
                         <tr>
                             <td>{{ r.owner }}</td>
                             <td>{{ r.group or '—' }}</td>
-                            <td class="num">{{ r.old_bytes|filesize }}</td>
-                            <td class="num text-muted">{{ "{:,}".format(r.old_files) }}</td>
-                            <td class="num">{{ r.new_bytes|filesize }}</td>
-                            <td class="num text-muted">{{ "{:,}".format(r.new_files) }}</td>
-                            <td class="num">{{ r.total_bytes|filesize }}</td>
+                            <td class="num border-start" data-sort="{{ r.old_bytes }}">{{ r.old_bytes|filesize }}</td>
+                            <td class="num text-muted" data-sort="{{ r.old_files }}">{{ "{:,}".format(r.old_files) }}</td>
+                            <td class="num border-start" data-sort="{{ r.new_bytes }}">{{ r.new_bytes|filesize }}</td>
+                            <td class="num text-muted" data-sort="{{ r.new_files }}">{{ "{:,}".format(r.new_files) }}</td>
+                            <td class="num border-start" data-sort="{{ r.total_bytes }}">{{ r.total_bytes|filesize }}</td>
                         </tr>
                         {% endfor %}
                     </tbody>
                     <tfoot>
                         <tr>
                             <td colspan="2">Total</td>
-                            <td class="num">{{ totals.old_bytes|filesize }}</td>
+                            <td class="num border-start">{{ totals.old_bytes|filesize }}</td>
                             <td class="num">{{ "{:,}".format(totals.old_files) }}</td>
-                            <td class="num">{{ totals.new_bytes|filesize }}</td>
+                            <td class="num border-start">{{ totals.new_bytes|filesize }}</td>
                             <td class="num">{{ "{:,}".format(totals.new_files) }}</td>
-                            <td class="num">{{ totals.total_bytes|filesize }}</td>
+                            <td class="num border-start">{{ totals.total_bytes|filesize }}</td>
                         </tr>
                     </tfoot>
                 </table>
@@ -134,5 +131,6 @@
 {% else %}
 <div class="alert alert-info">No runs uploaded yet. The purge host uploads to <code>{{ reports_dir }}</code> when <code>[upload] enabled = true</code>.</div>
 {% endif %}
+<p class="small text-muted mb-5">Purge script setup: <a href="/admin/scratch-purge/install">install instructions and package</a>.</p>
 
 {% endblock %}

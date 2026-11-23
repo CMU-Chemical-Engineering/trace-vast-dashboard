@@ -7,15 +7,15 @@
     <div class="col-md-8">
         <h1>Scratch purge {{ day }}</h1>
         <p class="text-muted">
-            {% if meta %}Run {{ meta.run_at }} on {{ meta.host }} &middot; {{ meta.catalog_root }} &middot;
+            {% if meta %}Run {{ meta.run_at|isotime }} on {{ meta.host }} &middot; {{ meta.catalog_root }} &middot;
             {% if meta.dry_run %}<span class="badge bg-secondary">dry run</span>{% if meta.catalog_only %} <span class="badge bg-info text-dark" title="Not checked on disk">Catalog only</span>{% endif %}{% else %}<span class="badge bg-danger">delete</span>{% endif %}{% endif %}
         </p>
     </div>
-    <div class="col-md-4 text-end d-flex align-items-start justify-content-end gap-2">
+    <div class="col-md-4 text-md-end d-flex flex-wrap align-items-start justify-content-md-end gap-2">
         <a href="/admin/scratch-purge/{{ day }}/files.csv.gz" class="btn btn-primary">CSV.gz</a>
         <a href="/admin/scratch-purge/{{ day }}/files.csv" class="btn btn-outline-primary" title="Uncompressed, about 9x larger">CSV</a>
         <a href="/admin/scratch-purge/{{ day }}/report.txt" class="btn btn-outline-secondary">Report</a>
-        <a href="/admin/scratch-files#purge-runs" class="btn btn-outline-secondary">All runs</a>
+        <a href="/admin/scratch-files#purge-runs" class="btn btn-outline-secondary">&larr; All runs</a>
     </div>
 </div>
 
@@ -51,8 +51,8 @@
         <tr>
             <td>{{ r.status }}</td><td>{{ r.owner }}</td>
             <td class="text-end text-nowrap">{{ r.size_bytes|filesize }}</td>
-            <td class="text-nowrap">{{ r.created[:19].replace('T', ' ') }}</td>
-            <td class="text-nowrap">{{ r.eligible_after[:19].replace('T', ' ') }}</td>
+            <td class="text-nowrap">{{ r.created|isotime }}</td>
+            <td class="text-nowrap">{{ r.eligible_after|isotime }}</td>
             <td class="font-monospace small text-break">{{ r.path }}</td>
             <td class="small">{{ r.reason }}</td>
         </tr>

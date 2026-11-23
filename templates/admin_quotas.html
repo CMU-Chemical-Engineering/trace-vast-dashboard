@@ -23,7 +23,7 @@
 <div class="row mt-4">
     <div class="col-md-12">
         <h1>All Quotas</h1>
-        <p class="lead text-muted">{{ quotas|length }} quota{{ 's' if quotas|length != 1 }} — click any row for the full report</p>
+        <p class="lead text-muted">{{ quotas|length }} quota{{ 's' if quotas|length != 1 }} — click a row for the full report; click a column header to sort</p>
     </div>
 </div>
 
@@ -31,17 +31,13 @@
     <div class="col-md-4">
         <input type="text" id="searchInput" class="form-control" placeholder="Filter by name or path…" oninput="filterTable()">
     </div>
-    <div class="col-md-8 text-end d-flex justify-content-end gap-2">
-        <a href="/admin/scratch-files" class="btn btn-outline-warning">Scratch Age &amp; Purge</a>
-        <a href="/dashboard" class="btn btn-outline-secondary">← Back to Dashboard</a>
-    </div>
 </div>
 
 <div class="row">
     <div class="col-md-12">
         <div class="card shadow-sm">
             <div class="table-responsive">
-                <table class="table table-sm table-hover mb-0" id="quotaTable">
+                <table class="table table-sm table-hover mb-0 js-sortable" id="quotaTable">
                     <thead class="table-light">
                         <tr>
                             <th class="sortable" data-type="text">Name</th>
@@ -54,9 +50,7 @@
                     <tbody>
                         {% for q in quotas %}
                         <tr onclick="window.location='/admin/quota/{{ q.id }}'">
-                            {% set name = (q.name or '')[10:] if (q.name or '').startswith('Quota for ') else (q.name or '') %}
-                            {% if name and name == q.path %}{% set name = name.rstrip('/').split('/')[-1] %}{% endif %}
-                            <td>{{ name or '—' }}</td>
+                            <td><a href="/admin/quota/{{ q.id }}" class="link-dark text-decoration-none fw-semibold">{{ quota_label(q) }}</a></td>
                             <td><code>{{ q.path or '—' }}</code></td>
                             <td data-sort="{{ q.used_effective or 0 }}">{{ q.used_effective_fmt }}</td>
                             <td data-sort="{{ q.hard_limit or 0 }}">{{ q.hard_limit_fmt }}</td>
@@ -90,42 +84,7 @@
     </div>
 </div>
 
-<style>
-    #quotaTable th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
-    #quotaTable th.sortable::after { content: " \2195"; color: #adb5bd; font-size: .8em; }
-    #quotaTable th.sortable[aria-sort="ascending"]::after { content: " \25B2"; color: #212529; }
-    #quotaTable th.sortable[aria-sort="descending"]::after { content: " \25BC"; color: #212529; }
-</style>
 <script>
-    // Click a header to sort; click again to reverse. Numbers sort by raw bytes / percent.
-    (function () {
-        var table = document.getElementById('quotaTable');
-        var heads = table.querySelectorAll('th.sortable');
-        heads.forEach(function (th, col) {
-            th.setAttribute('role', 'button');
-            th.addEventListener('click', function () {
-                var asc = th.getAttribute('aria-sort') !== 'ascending';
-                // Numbers default to largest first on the first click
-                if (th.dataset.type === 'num' && !th.hasAttribute('aria-sort')) asc = false;
-                heads.forEach(function (h) { h.removeAttribute('aria-sort'); });
-                th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
-                var tbody = table.tBodies[0];
-                var rows = Array.prototype.filter.call(tbody.rows, function (r) { return r.cells.length > 1; });
-                var key = function (r) {
-                    var c = r.cells[col];
-                    if (th.dataset.type === 'num') return parseFloat(c.dataset.sort) || 0;
-                    return c.textContent.trim().toLowerCase();
-                };
-                rows.sort(function (a, b) {
-                    var x = key(a), y = key(b);
-                    var d = th.dataset.type === 'num' ? x - y : x.localeCompare(y, undefined, {numeric: true});
-                    return asc ? d : -d;
-                });
-                rows.forEach(function (r) { tbody.appendChild(r); });
-            });
-        });
-    })();
-
     function filterTable() {
         const q = document.getElementById('searchInput').value.toLowerCase();
         document.querySelectorAll('#quotaTable tbody tr').forEach(function(row) {
