@@ -328,11 +328,16 @@ def admin_scratch_files():
         from flask import Response
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(['owner', 'group', f'files_ge_{days}d', f'bytes_ge_{days}d',
-                         f'files_lt_{days}d', f'bytes_lt_{days}d', 'total_bytes'])
+        # Sizes in GB (decimal, like the table) so the column stays numeric and sortable
+        gb = lambda n: f"{n / 1e9:.2f}"
+        writer.writerow(['owner', 'group', f'files_ge_{days}d', f'size_ge_{days}d_GB',
+                         f'files_lt_{days}d', f'size_lt_{days}d_GB', 'total_GB'])
         for r in rows:
-            writer.writerow([r['owner'], r['group'], r['old_files'], r['old_bytes'],
-                             r['new_files'], r['new_bytes'], r['total_bytes']])
+            writer.writerow([r['owner'], r['group'], r['old_files'], gb(r['old_bytes']),
+                             r['new_files'], gb(r['new_bytes']), gb(r['total_bytes'])])
+        writer.writerow(['TOTAL', '', sum(r['old_files'] for r in rows), gb(sum(r['old_bytes'] for r in rows)),
+                         sum(r['new_files'] for r in rows), gb(sum(r['new_bytes'] for r in rows)),
+                         gb(sum(r['total_bytes'] for r in rows))])
         built = datetime.fromtimestamp(data['built_at']).strftime('%Y-%m-%d_%H%M')
         return Response(out.getvalue(), mimetype='text/csv',
                         headers={'Content-Disposition':
@@ -357,7 +362,8 @@ def admin_scratch_files():
                            next_build=_next_summary_build(now),
                            interval_h=_SUMMARY_INTERVAL_H,
                            stale=stale,
-                           failed=failed)
+                           failed=failed,
+                           latest_run=next((r for r in _purge_reports() if r['has_csv']), None))
 
 
 _PURGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'deploy', 'scratch-purge')

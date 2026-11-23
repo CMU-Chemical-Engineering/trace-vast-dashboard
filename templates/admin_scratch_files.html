@@ -11,15 +11,20 @@
 
 {% block content %}
 <div class="row mt-4">
-    <div class="col-md-8">
+    <div class="col-md-6">
         <h1>Scratch Age Summary</h1>
         <p class="lead text-muted">
             Space used in <code>/trace/scratch</code> per user, split at {{ days }} days old by file creation time.
         </p>
     </div>
-    <div class="col-md-4 text-end d-flex align-items-start justify-content-end gap-2">
+    <div class="col-md-6 text-end d-flex flex-wrap align-items-start justify-content-end gap-2">
         {% if rows is not none %}
-        <a href="/admin/scratch-files?export=csv" class="btn btn-outline-success">Export CSV</a>
+        <a href="/admin/scratch-files?export=csv" class="btn btn-outline-success"
+           title="This table (one row per user), sizes in GB">Summary CSV</a>
+        {% endif %}
+        {% if latest_run %}
+        <a href="/admin/scratch-purge/{{ latest_run.date }}/files.csv.gz" class="btn btn-outline-primary"
+           title="Every file past {{ latest_run.max_age_days }} days from the {{ latest_run.date }} purge run">File list ({{ latest_run.date }}, {{ latest_run.csv_gz_bytes|filesize }})</a>
         {% endif %}
         <a href="/admin/scratch-purge" class="btn btn-outline-secondary">Scratch purge</a>
         <a href="/admin/quotas" class="btn btn-outline-secondary">&larr; Back to Quotas</a>
