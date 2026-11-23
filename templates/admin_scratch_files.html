@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Scratch Age Summary{% endblock %}
+{% block title %}Scratch Age &amp; Purge{% endblock %}
 
 {% block head %}
 <style>
@@ -12,9 +12,9 @@
 {% block content %}
 <div class="row mt-4">
     <div class="col-md-6">
-        <h1>Scratch Age Summary</h1>
+        <h1>Scratch Age &amp; Purge</h1>
         <p class="lead text-muted">
-            Space used in <code>/trace/scratch</code> per user, split at {{ days }} days old by file creation time.
+            Space used in <code>/trace/scratch</code> per user, split at {{ days }} days old by file creation time, and the daily purge runs.
         </p>
     </div>
     <div class="col-md-6 text-end d-flex flex-wrap align-items-start justify-content-end gap-2">
@@ -22,11 +22,7 @@
         <a href="/admin/scratch-files?export=csv" class="btn btn-outline-success"
            title="This table (one row per user), sizes in GB">Summary CSV</a>
         {% endif %}
-        {% if latest_run %}
-        <a href="/admin/scratch-purge/{{ latest_run.date }}/files.csv.gz" class="btn btn-outline-primary"
-           title="Every file past {{ latest_run.max_age_days }} days from the {{ latest_run.date }} purge run">File list ({{ latest_run.date }}, {{ latest_run.csv_gz_bytes|filesize }})</a>
-        {% endif %}
-        <a href="/admin/scratch-purge" class="btn btn-outline-secondary">Scratch purge</a>
+        <a href="/admin/scratch-purge/install" class="btn btn-outline-secondary">Install instructions</a>
         <a href="/admin/quotas" class="btn btn-outline-secondary">&larr; Back to Quotas</a>
     </div>
 </div>
@@ -100,6 +96,43 @@
         {% endif %}
     </div>
 </div>
+{% endif %}
+
+<h2 class="h4 mt-5" id="purge-runs">Daily purge runs</h2>
+{% if runs %}
+<p class="text-muted small">One row per daily run (newest first, kept one year). <b>Deleted</b> = removed that run
+(<b>would delete</b> on a dry run), <b>tomorrow</b> = files the next run will delete. The CSV lists every file with its status.</p>
+<div class="table-responsive mb-4">
+<table class="table table-sm table-hover align-middle">
+    <thead class="table-light">
+        <tr>
+            <th>Run date</th><th>Mode</th>
+            <th class="text-end">Deleted</th><th class="text-end">Skipped</th>
+            <th class="text-end">Tomorrow</th><th>Files</th>
+        </tr>
+    </thead>
+    <tbody>
+    {% for r in runs %}
+        {% set sm = r.summary or {} %}
+        {% set done = sm.get('would_delete' if r.dry_run else 'deleted', {}) %}
+        <tr>
+            <td><a href="/admin/scratch-purge/{{ r.date }}">{{ r.date }}</a></td>
+            <td>{% if r.dry_run %}<span class="badge bg-secondary">dry run</span>{% if r.catalog_only %} <span class="badge bg-info text-dark" title="Not checked on disk">Catalog only</span>{% endif %}{% else %}<span class="badge bg-danger">delete</span>{% endif %}</td>
+            <td class="text-end">{{ "{:,}".format(done.get('files', 0)) }} <span class="text-muted small">({{ done.get('bytes', 0)|filesize }})</span></td>
+            <td class="text-end">{{ "{:,}".format(sm.get('skipped', {}).get('files', 0)) }}</td>
+            <td class="text-end">{{ "{:,}".format(sm.get('tomorrow', {}).get('files', 0)) }} <span class="text-muted small">({{ sm.get('tomorrow', {}).get('bytes', 0)|filesize }})</span></td>
+            <td class="text-nowrap">
+                {% if r.has_csv %}<a class="btn btn-sm btn-outline-primary" href="/admin/scratch-purge/{{ r.date }}/files.csv.gz" title="Gzipped CSV">CSV.gz ({{ r.csv_gz_bytes|filesize }})</a>
+                <a class="btn btn-sm btn-outline-primary" href="/admin/scratch-purge/{{ r.date }}/files.csv" title="Uncompressed, about 9x larger">CSV</a>{% endif %}
+                {% if r.has_txt %}<a class="btn btn-sm btn-outline-secondary" href="/admin/scratch-purge/{{ r.date }}/report.txt">Report</a>{% endif %}
+            </td>
+        </tr>
+    {% endfor %}
+    </tbody>
+</table>
+</div>
+{% else %}
+<div class="alert alert-info">No runs uploaded yet. The purge host uploads to <code>{{ reports_dir }}</code> when <code>[upload] enabled = true</code>.</div>
 {% endif %}
 
 {% endblock %}

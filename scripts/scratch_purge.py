@@ -400,7 +400,7 @@ def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_ru
         + section("SKIPPED TODAY - changed since Catalog snapshot or unsafe path; retried next run",
                   skipped_items, [why for _, why in skipped])
         + section(f"TO BE DELETED TOMORROW (next run {local_next:%a %Y-%m-%d %H:%M})", tomorrow)
-        + ["Every file is listed in the deletion_list CSV (dashboard: /admin/scratch-purge)."])
+        + ["Every file is listed in the deletion_list CSV (dashboard: /admin/scratch-files)."])
 
     if dry_run:
         result = (f"{stats.get('would_delete', 0):,} file(s), "
@@ -419,7 +419,7 @@ def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_ru
     for owner, (n, b) in owner_summary(tomorrow)[:20]:
         body.append(f"    {owner:<14} {n:>9,} files  {fmt_bytes(b):>11}")
     body += ["", "Attached: the report, and the full file list as gzipped CSV (if small enough "
-                 "to email; otherwise download it from the dashboard, /admin/scratch-purge)."]
+                 "to email; otherwise download it from the dashboard, /admin/scratch-files)."]
     return text, "\n".join(body)
 
 

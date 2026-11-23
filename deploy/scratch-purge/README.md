@@ -65,14 +65,14 @@ What tracevm05 and tracevm06 have (checked 2026-11-06; tracevm01–04 not checke
   them (403). Ask networking to allow the chosen VM in the proxy ACL, as they
   did for trace-dev.
 
-## Dashboard upload (file lists on /admin/scratch-purge)
+## Dashboard upload (file lists on /admin/scratch-files)
 
 Each run writes `reports/deletion_list_YYYY-MM-DD.csv.gz`, which lists every file
 the run handled and every file the next run will delete. Columns: `status`
 (deleted, would_delete, skipped, gone, tomorrow), `path`, `owner`, `size_bytes`,
 `created`, `eligible_after`, `reason`. A small `.json` summary sits next to it.
 With `[upload] enabled = true`, the run sends the CSV, the text report and the
-JSON to the dashboard by sftp. The dashboard lists runs at `/admin/scratch-purge`
+JSON to the dashboard by sftp. The dashboard lists runs at `/admin/scratch-files`
 and has a CSV download plus a preview of the first 1,000 rows. The text report
 is a summary only (totals per user, skip reasons); every file is in the CSV.
 

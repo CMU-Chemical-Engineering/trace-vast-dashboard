@@ -44,7 +44,7 @@ attach_max_mb = 20
 
 [upload]
 # Copy each daily run's file list (deletion_list_YYYY-MM-DD.csv.gz + .json) and report
-# to the dashboard (sftp, key auth), shown at /admin/scratch-purge. A failed upload
+# to the dashboard (sftp, key auth), shown at /admin/scratch-files. A failed upload
 # makes the run exit 1 but changes nothing else; files stay in state_dir/reports/.
 enabled = false
 host = trace-vast-dashboard.wec.local.cmu.edu

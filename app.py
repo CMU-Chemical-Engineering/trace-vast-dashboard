@@ -363,7 +363,8 @@ def admin_scratch_files():
                            interval_h=_SUMMARY_INTERVAL_H,
                            stale=stale,
                            failed=failed,
-                           latest_run=next((r for r in _purge_reports() if r['has_csv']), None))
+                           runs=_purge_reports(),
+                           reports_dir=_PURGE_REPORTS_DIR)
 
 
 _PURGE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'deploy', 'scratch-purge')
@@ -433,19 +434,24 @@ def _valid_day(day):
 
 @app.route('/admin/scratch-purge')
 def admin_scratch_purge():
-    """Admin view: daily purge file lists + install instructions (deploy/scratch-purge/README.md)."""
-    current_user = _require_admin('/admin/scratch-purge')
+    """Daily runs are listed on /admin/scratch-files; kept for old links and report emails."""
+    _require_admin('/admin/scratch-purge')
+    return redirect('/admin/scratch-files#purge-runs')
+
+
+@app.route('/admin/scratch-purge/install')
+def admin_scratch_purge_install():
+    """Install instructions (deploy/scratch-purge/README.md) and the packaged tarball."""
+    current_user = _require_admin('/admin/scratch-purge/install')
     try:
         with open(os.path.join(_PURGE_DIR, 'README.md'), encoding='utf-8') as fh:
             readme = fh.read()
     except OSError:
         abort(404, "scratch-purge README not found on this server.")
     tarball = _purge_tarball()
-    return render_template('admin_scratch_purge.html', current_user=current_user,
+    return render_template('admin_scratch_purge_install.html', current_user=current_user,
                            debug_mode=app.debug, readme=readme,
-                           tarball=os.path.basename(tarball) if tarball else None,
-                           runs=_purge_reports(), statuses=_PURGE_STATUSES,
-                           reports_dir=_PURGE_REPORTS_DIR)
+                           tarball=os.path.basename(tarball) if tarball else None)
 
 
 @app.route('/admin/scratch-purge/<day>/files.csv')
