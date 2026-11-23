@@ -63,7 +63,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import defaultdict
+from collections import defaultdict, Counter
 from datetime import datetime, timedelta, timezone, time as dtime
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
@@ -352,23 +352,18 @@ def _delete_one(item, name, pfd, dry_run):
 # Report
 # ---------------------------------------------------------------------------
 
-def section(title, items, tz, reasons=None, limit=0):
-    """One report section; lists at most `limit` files (0 = all). The CSV has every file."""
+def section(title, items, reasons=None):
+    """One report section: totals per owner (and per skip reason). Files are only in the CSV."""
     total = sum(i['size'] for i in items)
     lines = [f"== {title}: {len(items):,} file(s), {fmt_bytes(total)} ==", ""]
     if items:
-        lines.append(f"{'eligible after (local)':<22} {'created (local)':<20} {'owner':<12} {'size':>11}  path")
-        for n, i in enumerate(items):
-            if limit and n >= limit:
-                lines.append(f"... first {limit:,} of {len(items):,} shown; every file is in the "
-                             "deletion_list CSV")
-                break
-            line = (f"{i['due'].astimezone(tz):%Y-%m-%d %H:%M:%S}    "
-                    f"{i['created'].astimezone(tz):%Y-%m-%d %H:%M:%S}  "
-                    f"{i['owner']:<12} {fmt_bytes(i['size']):>11}  {printable(i['path'])}")
-            if reasons:
-                line += f"    [{reasons[n]}]"
-            lines.append(line)
+        lines.append(f"    {'owner':<14} {'files':>9}  {'size':>11}")
+        for owner, (n, b) in owner_summary(items):
+            lines.append(f"    {owner:<14} {n:>9,}  {fmt_bytes(b):>11}")
+    if reasons:
+        lines += ["", f"    {'files':>9}  reason"]
+        for why, n in sorted(Counter(reasons).items(), key=lambda kv: -kv[1]):
+            lines.append(f"    {n:>9,}  {printable(why)}")
     lines.append("")
     return lines
 
@@ -396,17 +391,16 @@ def build_report(today, tomorrow, stats, skipped, now, next_run, tz, cfg, dry_ru
     if not cfg.get('purge', 'local_root', fallback='').strip():
         header.insert(4, "Catalog-only report: scratch is not mounted on this host, so files were "
                          "not checked on disk and nothing was deleted.")
-    limit = cfg.getint('report', 'list_limit', fallback=1000)
     skipped_items = [i for i, _ in skipped]
     skipped_ids = {id(i) for i in skipped_items}
     done = [i for i in today if id(i) not in skipped_ids]
     text = "\n".join(
         header
-        + section(f"{verb} TODAY ({local_now:%a %Y-%m-%d})", done, tz, limit=limit)
+        + section(f"{verb} TODAY ({local_now:%a %Y-%m-%d})", done)
         + section("SKIPPED TODAY - changed since Catalog snapshot or unsafe path; retried next run",
-                  skipped_items, tz, [why for _, why in skipped], limit=limit)
-        + section(f"TO BE DELETED TOMORROW (next run {local_next:%a %Y-%m-%d %H:%M})", tomorrow, tz,
-                  limit=limit))
+                  skipped_items, [why for _, why in skipped])
+        + section(f"TO BE DELETED TOMORROW (next run {local_next:%a %Y-%m-%d %H:%M})", tomorrow)
+        + ["Every file is listed in the deletion_list CSV (dashboard: /admin/scratch-purge)."])
 
     if dry_run:
         result = (f"{stats.get('would_delete', 0):,} file(s), "

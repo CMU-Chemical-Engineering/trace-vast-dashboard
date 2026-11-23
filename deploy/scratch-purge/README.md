@@ -73,7 +73,8 @@ the run handled and every file the next run will delete. Columns: `status`
 `created`, `eligible_after`, `reason`. A small `.json` summary sits next to it.
 With `[upload] enabled = true`, the run sends the CSV, the text report and the
 JSON to the dashboard by sftp. The dashboard lists runs at `/admin/scratch-purge`
-and has a CSV download plus a preview of the first 1,000 rows.
+and has a CSV download plus a preview of the first 1,000 rows. The text report
+is a summary only (totals per user, skip reasons); every file is in the CSV.
 
 - Purge host: `install.sh` creates `/etc/scratch-purge/upload_key` and records
   the dashboard's host key in `/etc/scratch-purge/upload_known_hosts`. Check

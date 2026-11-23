@@ -271,9 +271,9 @@ class TestReport(unittest.TestCase):
         text, body = sp.build_report(today, tomorrow, stats, skipped, now, nxt, ET, cfg, False)
         self.assertIn('DELETED TODAY (Thu 2026-12-31): 1 file(s)', text)
         self.assertIn('SKIPPED TODAY', text)
-        self.assertIn('[changed since Catalog snapshot (ctime mismatch)]', text)
+        self.assertRegex(text, r'1  changed since Catalog snapshot \(ctime mismatch\)')
         self.assertIn('TO BE DELETED TOMORROW (next run Fri 2027-01-01 02:00): 1 file(s)', text)
-        self.assertIn('tab\\there', text)
+        self.assertNotIn('tab', text)  # no file names; they're in the CSV
         self.assertIn('1 file(s), 10 B deleted; 1 skipped', body)
         text, _ = sp.build_report(today, tomorrow, {}, [], now, nxt, ET, cfg, True)
         self.assertIn('WOULD BE DELETED', text)
@@ -405,19 +405,21 @@ class TestRun(unittest.TestCase):
         self.assertEqual(self.run_upload(dry_run=True)[1], [])
         self.assertEqual(len(self.run_upload(dry_run=True, upload=True)[1]), 1)
 
-    def test_report_lists_capped_csv_complete(self):
+    def test_report_has_no_file_lines_csv_complete(self):
         now = datetime(2026, 11, 12, 9, tzinfo=ET).astimezone(timezone.utc)
         nxt = sp.next_run_after(now, ET, 2)
         cfg = configparser.ConfigParser()
-        cfg.read_dict({'catalog': {'catalog_root': ROOT}, 'purge': {'local_root': ''},
-                       'report': {'list_limit': '3'}})
-        items = [{'path': f"{ROOT}/u/f{n}", 'owner': 'alice', 'size': 1, 'status': 'would_delete',
+        cfg.read_dict({'catalog': {'catalog_root': ROOT}, 'purge': {'local_root': ''}})
+        items = [{'path': f"{ROOT}/u/f{n}", 'owner': 'alice' if n < 7 else 'bob', 'size': 1,
+                  'status': 'would_delete',
                   'created': now - timedelta(days=40), 'due': now - timedelta(days=11)}
                  for n in range(10)]
-        text, _ = sp.build_report(items, [], {}, [], now, nxt, ET, cfg, True)
-        self.assertIn('f2', text)
-        self.assertNotIn('f3', text)
-        self.assertIn('first 3 of 10 shown', text)
+        skipped = [(items[0], 'mtime changed')]
+        text, _ = sp.build_report(items, [], {}, skipped, now, nxt, ET, cfg, True)
+        self.assertNotIn(f"{ROOT}/u/f", text)
+        self.assertRegex(text, r'alice\s+6')
+        self.assertRegex(text, r'bob\s+3')
+        self.assertRegex(text, r'1  mtime changed')
         out = os.path.join(self.tmp.name, 'l.csv.gz')
         self.assertEqual(sp.write_file_list(out, items, [], ET)['would_delete']['files'], 10)
 
