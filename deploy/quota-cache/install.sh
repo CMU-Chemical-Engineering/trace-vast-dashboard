@@ -8,7 +8,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 install -m 644 "$HERE/quota-cache.service" "$HERE/quota-cache.timer" /etc/systemd/system/
 # /var/lib/vast-quota-web and its SELinux label come from deploy/scratch-summary/install.sh
-install -d -o apache -g apache -m 755 /var/lib/vast-quota-web
+install -d -o apache -g apache -m 750 /var/lib/vast-quota-web
 command -v restorecon >/dev/null && restorecon -R /var/lib/vast-quota-web
 systemctl daemon-reload
 echo "pulling quotas now (about 1 min)..."

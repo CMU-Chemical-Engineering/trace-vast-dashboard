@@ -40,7 +40,7 @@ def write_json(path, data):
     tmp = f"{path}.tmp{os.getpid()}"
     with open(tmp, 'w') as fh:
         json.dump(data, fh)
-    os.chmod(tmp, 0o644)
+    os.chmod(tmp, 0o640)    # apache only (the web app runs as apache)
     os.replace(tmp, path)
 
 
