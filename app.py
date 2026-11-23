@@ -106,16 +106,9 @@ def _nav_context():
 
 def _format_quota_for_display(quota):
     """Format a raw VAST quota dict into the shape expected by dashboard.html."""
-    from modules.formatting import calculate_drr
-
     hard_limit = quota.get('hard_limit')
     soft_limit = quota.get('soft_limit')
     used_effective = quota.get('used_effective_capacity') or quota.get('used_effective')
-
-    capacity_breakdown = quota.get('capacity_breakdown')
-    used_logical = None
-    if capacity_breakdown and capacity_breakdown.get('root'):
-        used_logical = capacity_breakdown['root'].get('logical_bytes')
 
     used_inodes = quota.get('used_inodes')
     soft_limit_inodes = quota.get('soft_limit_inodes')
@@ -135,8 +128,6 @@ def _format_quota_for_display(quota):
     elif soft_limit_inodes and used_inodes:
         inode_usage_pct = calculate_percentage(used_inodes, soft_limit_inodes)
 
-    drr = calculate_drr(used_logical, used_effective) if used_logical and used_effective else 0
-
     return {
         'name': quota.get('name'),
         'path': quota.get('path'),
@@ -147,21 +138,19 @@ def _format_quota_for_display(quota):
         'hard_limit': format_bytes(hard_limit),
         'soft_limit': format_bytes(soft_limit),
         'used_effective': format_bytes(used_effective),
-        'used_logical': format_bytes(used_logical) if used_logical else 'N/A',
         'hard_limit_bytes': hard_limit,
         'soft_limit_bytes': soft_limit,
         'used_effective_bytes': used_effective,
-        'used_logical_bytes': used_logical,
         'used_inodes': f"{used_inodes:,}" if used_inodes else 'N/A',
         'soft_limit_inodes': f"{soft_limit_inodes:,}" if soft_limit_inodes else 'No limit',
         'hard_limit_inodes': f"{hard_limit_inodes:,}" if hard_limit_inodes else 'No limit',
         'inode_usage_percentage': f"{inode_usage_pct:.1f}" if inode_usage_pct > 0 else None,
         'usage_percentage': f"{usage_pct:.1f}",
-        'drr': f"{drr:.2f}",
         # Same figure VAST enforces and the percentage uses (used_effective), not the Capacity API estimate
         'remaining': format_bytes(max(hard_limit - used_effective, 0)) if hard_limit and used_effective is not None else None,
         'grace_period': quota.get('grace_period'),
-        'capacity_breakdown': capacity_breakdown,
+        # Exact per-directory sizes from the VAST Catalog (scripts/build_dir_sizes.py), or None
+        'dir_sizes': quota.get('dir_sizes'),
     }
 
 
@@ -176,6 +165,8 @@ def _quota_label(q):
 
 
 app.jinja_env.globals['quota_label'] = _quota_label
+app.jinja_env.tests['startswith'] = lambda value, prefix: str(value).startswith(prefix)
+app.jinja_env.tests['contains'] = lambda value, part: part in str(value)
 
 
 @app.route('/')

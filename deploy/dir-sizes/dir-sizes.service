@@ -1,0 +1,16 @@
+[Unit]
+Description=Build exact per-directory sizes for every VAST quota from the Catalog (quota dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=apache
+Group=apache
+WorkingDirectory=/opt/vast-quota-web
+Environment=PYTHONPATH=/opt/vast-quota-web:/usr/local/lib64/python3.9/site-packages:/usr/local/lib/python3.9/site-packages
+ExecStart=/usr/bin/python3 /opt/vast-quota-web/scripts/build_dir_sizes.py
+Nice=10
+TimeoutStartSec=1h
+# Large Catalog pages: ~1.7 GB per worker on the biggest quota
+MemoryMax=6G

@@ -83,18 +83,29 @@
                     var asc = th.hasAttribute('aria-sort') ? th.getAttribute('aria-sort') !== 'ascending' : !isNum;
                     heads.forEach(function (h) { h.removeAttribute('aria-sort'); });
                     th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
-                    var tbody = table.tBodies[0];
-                    var rows = Array.prototype.filter.call(tbody.rows, function (r) { return r.cells.length > col; });
                     function key(r) {
                         var c = r.cells[col], v = c.dataset.sort !== undefined ? c.dataset.sort : c.textContent.trim();
                         return isNum ? (parseFloat(v) || 0) : v.toLowerCase();
                     }
-                    rows.sort(function (a, b) {
+                    function cmp(a, b) {
                         var x = key(a), y = key(b);
                         var d = isNum ? x - y : x.localeCompare(y, undefined, {numeric: true});
                         return asc ? d : -d;
-                    });
-                    rows.forEach(function (r) { tbody.appendChild(r); });
+                    }
+                    function sortRows(tbody, skipFirst) {
+                        var rows = Array.prototype.filter.call(tbody.rows, function (r) { return r.cells.length > col; });
+                        if (skipFirst) rows = rows.slice(1);
+                        rows.sort(cmp).forEach(function (r) { tbody.appendChild(r); });
+                    }
+                    if (table.classList.contains('sort-groups')) {
+                        // One <tbody> per group: first row is the parent, the rest stay attached to it
+                        var groups = Array.prototype.slice.call(table.tBodies);
+                        groups.forEach(function (g) { sortRows(g, true); });
+                        groups.sort(function (a, b) { return cmp(a.rows[0], b.rows[0]); })
+                              .forEach(function (g) { table.appendChild(g); });
+                    } else {
+                        sortRows(table.tBodies[0], false);
+                    }
                 }
                 th.addEventListener('click', sort);
                 th.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sort(); } });

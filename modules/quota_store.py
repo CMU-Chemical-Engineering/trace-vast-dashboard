@@ -16,32 +16,43 @@ from modules import vast_client
 from modules.grouper_client import get_grouper_group
 
 DEFAULT_FILE = '/var/lib/vast-quota-web/quotas.json'
+DIR_SIZES_FILE = '/var/lib/vast-quota-web/dir_sizes.json'     # scripts/build_dir_sizes.py, every 6 h
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
-_cache = {'mtime': None, 'data': None}
+_caches = {}                # path -> {'mtime', 'data'}
 
 
-def _file():
-    return config.get('quota_cache', 'file', DEFAULT_FILE)
-
-
-def snapshot():
-    """The saved collector output (dict), or None if there is none. Re-read only when it changes."""
-    path = _file()
+def _load(path):
+    """Parsed JSON file, re-read only when it changes; None if it doesn't exist."""
     try:
         mtime = os.path.getmtime(path)
     except OSError:
         return None
     with _lock:
-        if mtime != _cache['mtime']:
+        c = _caches.setdefault(path, {'mtime': None, 'data': None})
+        if mtime != c['mtime']:
             try:
                 with open(path, encoding='utf-8') as fh:
                     data = json.load(fh)
             except (OSError, ValueError) as e:
-                logger.error(f"Unreadable quota cache {path}: {e}")
-                return _cache['data']
-            _cache.update(mtime=mtime, data=data)
-        return _cache['data']
+                logger.error(f"Unreadable cache file {path}: {e}")
+                return c['data']
+            c.update(mtime=mtime, data=data)
+        return c['data']
+
+
+def snapshot():
+    """The saved quota collector output (dict), or None if there is none."""
+    return _load(config.get('quota_cache', 'file', DEFAULT_FILE))
+
+
+def _with_dirs(q):
+    """Copy of quota `q` with 'dir_sizes' (exact per-directory sizes from the Catalog) if built."""
+    q = _copy(q)
+    if q:
+        d = _load(config.get('dir_sizes', 'file', DIR_SIZES_FILE)) or {}
+        q['dir_sizes'] = (d.get('paths') or {}).get((q.get('path') or '').rstrip('/'))
+    return q
 
 
 def snapshot_info():
@@ -73,7 +84,7 @@ def get_quota_by_id(quota_id):
     quotas = _quotas()
     if quotas is None:
         return vast_client.get_quota_by_id(quota_id)
-    return _copy(next((q for q in quotas if q.get('id') == quota_id), None))
+    return _with_dirs(next((q for q in quotas if q.get('id') == quota_id), None))
 
 
 def get_scratch_quota():
@@ -81,7 +92,7 @@ def get_scratch_quota():
     if quotas is None:
         return vast_client.get_scratch_quota()
     path = config.get('vast', 'scratch_path', '/trace/scratch')
-    return _copy(next((q for q in quotas if q.get('path') == path), None))
+    return _with_dirs(next((q for q in quotas if q.get('path') == path), None))
 
 
 def get_quota_for_user(andrew_id):
@@ -94,4 +105,4 @@ def get_quota_for_user(andrew_id):
     if not group:
         return None
     g = group.lower()
-    return _copy(next((q for q in quotas if g in (q.get('name') or '').lower()), None))
+    return _with_dirs(next((q for q in quotas if g in (q.get('name') or '').lower()), None))
