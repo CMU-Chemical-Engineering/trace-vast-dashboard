@@ -1,9 +1,9 @@
 [Unit]
-Description=Rebuild the quota dashboard's per-directory sizes every 6 hours
+Description=Rebuild the quota dashboard's per-directory sizes twice a day
 
 [Timer]
-# Clear of the scratch summary (00:30 / 12:30)
-OnCalendar=*-*-* 02,08,14,20:45:00
+# 08:45 and 20:45: clear of the scratch summary (00:30 / 12:30) and the 02:00 purge
+OnCalendar=*-*-* 08,20:45:00
 Persistent=true
 
 [Install]

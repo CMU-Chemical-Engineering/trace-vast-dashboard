@@ -9,7 +9,7 @@ small folders were stale (metis showed 4.86 GB against 2.30 GB of files). Catalo
 match the quota usage exactly, but lag by up to ~1 hour (Catalog snapshot age).
 
 About 80M files in total; the largest quota (17M files) takes ~3 minutes and ~1.7 GB of
-memory, so quotas are scanned two at a time. Run every 6 hours by dir-sizes.timer
+memory, so quotas are scanned two at a time. Run twice a day (08:45, 20:45) by dir-sizes.timer
 (deploy/dir-sizes/).
 
 Output: [dir_sizes] file (default /var/lib/vast-quota-web/dir_sizes.json), written atomically:

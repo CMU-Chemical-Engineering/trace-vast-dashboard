@@ -16,7 +16,7 @@ from modules import vast_client
 from modules.grouper_client import get_grouper_group
 
 DEFAULT_FILE = '/var/lib/vast-quota-web/quotas.json'
-DIR_SIZES_FILE = '/var/lib/vast-quota-web/dir_sizes.json'     # scripts/build_dir_sizes.py, every 6 h
+DIR_SIZES_FILE = '/var/lib/vast-quota-web/dir_sizes.json'     # scripts/build_dir_sizes.py, twice a day
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 _caches = {}                # path -> {'mtime', 'data'}

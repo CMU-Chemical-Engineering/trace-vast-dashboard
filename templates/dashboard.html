@@ -176,16 +176,16 @@
                     Usage by Directory
                     <button type="button" class="info-btn" aria-label="About usage by directory"
                             data-bs-toggle="popover" data-bs-placement="right" data-bs-title="Usage by directory"
-                            data-bs-content="Total size and number of files in each subdirectory, added up from VAST's file catalog (the same bytes the quota counts). Rebuilt every 6 hours; the catalog itself can be up to an hour behind, so this can differ slightly from the usage above. Click a directory to see the folders inside it; click a column header to sort.">&#9432;</button>
+                            data-bs-content="Total size and number of files in each subdirectory, added up from VAST's file catalog (the same bytes the quota counts). Rebuilt twice a day; the catalog itself can be up to an hour behind, so this can differ slightly from the usage above. Click a directory to see the folders inside it; click a column header to sort.">&#9432;</button>
                 </h5>
                 {% if not ds %}
-                <p class="text-muted"><em>Directory sizes haven't been built yet (they are rebuilt every 6 hours).</em></p>
+                <p class="text-muted"><em>Directory sizes haven't been built yet (they are rebuilt twice a day).</em></p>
                 {% else %}
                 {% set rows = ds.subdirectories|selectattr('bytes')|list %}
                 {% set top = rows|rejectattr('path', 'contains', '/')|sort(attribute='bytes', reverse=True)|list %}
                 <p class="small text-muted mb-2">
                     {{ "{:,}".format(ds.total_files) }} files, {{ ds.total_bytes|filesize }} &middot;
-                    as of {{ ds.built_at|localtime }} (VAST Catalog, rebuilt every 6 hours)
+                    as of {{ ds.built_at|localtime }} (VAST Catalog, rebuilt twice a day)
                 </p>
                 {% if top %}
                 <div class="mb-3">
