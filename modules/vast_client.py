@@ -265,133 +265,6 @@ def find_quota_by_group(group_name):
         print(f"Error searching quotas for group '{group_name}': {e}")
         raise
 
-def get_capacity_breakdown(quota_path):
-    """
-    Get capacity breakdown for subdirectories under a quota path.
-
-    Args:
-        quota_path: The path of the quota to analyze
-
-    Returns:
-        dict: Capacity breakdown with root data and subdirectory details
-        Example:
-        {
-            'root': {
-                'path': '/quota/path',
-                'usable_bytes': 1000000000,
-                'unique_bytes': 800000000,
-                'logical_bytes': 1200000000,
-                'drr': 1.2
-            },
-            'subdirectories': [
-                {
-                    'path': 'subdir1',
-                    'usable_bytes': 500000000,
-                    'unique_bytes': 400000000,
-                    'logical_bytes': 600000000,
-                    'drr': 1.2,
-                    'percentage': 50.0
-                }
-            ]
-        }
-    """
-    try:
-        client = get_vast_client()
-        capacity = client.capacity.get(path=quota_path)
-
-        if not capacity:
-            return None
-
-        import logging as _log
-        _logger = _log.getLogger(__name__)
-        import json as _json
-        _logger.debug(f"Capacity API full response:\n{_json.dumps(capacity, indent=2, default=str)}")
-
-        result = {
-            'root': None,
-            'subdirectories': []
-        }
-
-        # Normalise quota_path — strip trailing slash for consistent matching
-        quota_path = quota_path.rstrip('/')
-
-        # Find the root entry by exact path match across both details and small_folders.
-        # root_data is the VAST system total, not the queried path's data — do not use it.
-        all_entries = list(capacity.get('details') or []) + list(capacity.get('small_folders') or [])
-        root_data = None
-        for entry in all_entries:
-            if isinstance(entry, list) and len(entry) >= 2:
-                if entry[0].rstrip('/') == quota_path:
-                    root_data = entry[1].get('data') if isinstance(entry[1], dict) else None
-                    break
-
-        if not root_data or len(root_data) < 3:
-            return None
-
-        usable_bytes = root_data[0]
-        unique_bytes = root_data[1]
-        logical_bytes = root_data[2]
-
-        # Calculate DRR for root
-        drr = logical_bytes / usable_bytes if usable_bytes > 0 else 0
-
-        result['root'] = {
-            'path': quota_path,
-            'usable_bytes': usable_bytes,
-            'unique_bytes': unique_bytes,
-            'logical_bytes': logical_bytes,
-            'drr': drr
-        }
-
-        # Process subdirectories from both 'details' (large dirs) and 'small_folders'
-        # — VAST splits entries between these two arrays based on size threshold.
-        all_entries = list(capacity.get('details') or []) + list(capacity.get('small_folders') or [])
-        for entry in all_entries:
-            if not (isinstance(entry, list) and len(entry) >= 2):
-                continue
-            path = entry[0].rstrip('/')
-            entry_data = entry[1]
-
-            # Skip the root path itself
-            if path == quota_path:
-                continue
-
-            if not isinstance(entry_data, dict) or 'data' not in entry_data:
-                continue
-
-            data = entry_data['data']
-            if len(data) < 3:
-                continue
-
-            sub_usable = data[0]
-            sub_unique = data[1]
-            sub_logical = data[2]
-
-            # Calculate relative path
-            rel_path = path[len(quota_path):].lstrip('/') if path.startswith(quota_path) else path
-
-            sub_drr = sub_logical / sub_usable if sub_usable > 0 else 0
-            percentage = (sub_usable / usable_bytes * 100) if usable_bytes > 0 else 0
-
-            result['subdirectories'].append({
-                'path': rel_path,
-                'usable_bytes': sub_usable,
-                'unique_bytes': sub_unique,
-                'logical_bytes': sub_logical,
-                'drr': sub_drr,
-                'percentage': percentage
-            })
-
-        result['subdirectories'].sort(key=lambda x: x['path'])
-
-        return result
-
-    except Exception as e:
-        print(f"Error fetching capacity breakdown for '{quota_path}': {e}")
-        import traceback
-        traceback.print_exc()
-        return None
-
 def get_quota_by_path(path):
     """
     Find a VAST quota by its exact filesystem path.
@@ -417,10 +290,10 @@ def get_quota_by_path(path):
 
 def get_scratch_quota():
     """
-    Get the quota and capacity breakdown for the configured scratch path.
+    Get the quota for the configured scratch path.
 
     Returns:
-        dict: Complete quota information including capacity breakdown, or None
+        dict: Quota information, or None
     """
     try:
         scratch_path = config.get('vast', 'scratch_path', '/trace/scratch')
@@ -428,18 +301,36 @@ def get_scratch_quota():
         if not quota:
             return None
 
-        quota_path = quota.get('path')
-        if quota_path:
-            capacity_breakdown = get_capacity_breakdown(quota_path)
-            if capacity_breakdown:
-                quota['capacity_breakdown'] = capacity_breakdown
-
         return quota
     except Exception as e:
         print(f"Error fetching scratch quota: {e}")
         import traceback
         traceback.print_exc()
         return None
+
+
+def summarize_quota(q):
+    """One row of the All Quotas table from a raw VAST quota dict."""
+    hard_limit = q.get('hard_limit')
+    used_effective = q.get('used_effective_capacity') or q.get('used_effective')
+    api_pct = q.get('percent_capacity')
+    if api_pct is not None:
+        usage_pct = float(api_pct)
+    elif hard_limit and used_effective:
+        usage_pct = used_effective / hard_limit * 100
+    else:
+        usage_pct = 0
+    return {
+        'id': q.get('id'),
+        'name': q.get('name'),
+        'path': q.get('path'),
+        'hard_limit': hard_limit,
+        'hard_limit_fmt': format_bytes(hard_limit),
+        'used_effective': used_effective,
+        'used_effective_fmt': format_bytes(used_effective),
+        'usage_pct': round(usage_pct, 1),
+        'state': q.get('state'),
+    }
 
 
 def get_all_quotas():
@@ -452,28 +343,7 @@ def get_all_quotas():
     try:
         client = get_vast_client()
         quotas = client.quotas.get()
-        results = []
-        for q in quotas:
-            hard_limit = q.get('hard_limit')
-            used_effective = q.get('used_effective_capacity') or q.get('used_effective')
-            api_pct = q.get('percent_capacity')
-            if api_pct is not None:
-                usage_pct = float(api_pct)
-            elif hard_limit and used_effective:
-                usage_pct = used_effective / hard_limit * 100
-            else:
-                usage_pct = 0
-            results.append({
-                'id': q.get('id'),
-                'name': q.get('name'),
-                'path': q.get('path'),
-                'hard_limit': hard_limit,
-                'hard_limit_fmt': format_bytes(hard_limit),
-                'used_effective': used_effective,
-                'used_effective_fmt': format_bytes(used_effective),
-                'usage_pct': round(usage_pct, 1),
-                'state': q.get('state'),
-            })
+        results = [summarize_quota(q) for q in quotas]
         results.sort(key=lambda x: x['path'] or '')
         return results
     except Exception as e:
@@ -483,13 +353,13 @@ def get_all_quotas():
 
 def get_quota_by_id(quota_id):
     """
-    Fetch a single VAST quota by numeric ID, including capacity breakdown.
+    Fetch a single VAST quota by numeric ID.
 
     Args:
         quota_id: Integer quota ID
 
     Returns:
-        dict: Full quota object with capacity_breakdown, or None if not found
+        dict: Full quota object, or None if not found
     """
     try:
         client = get_vast_client()
@@ -498,63 +368,214 @@ def get_quota_by_id(quota_id):
             result = result[0] if result else None
         if not result:
             return None
-        quota_path = result.get('path')
-        if quota_path:
-            breakdown = get_capacity_breakdown(quota_path)
-            if breakdown:
-                result['capacity_breakdown'] = breakdown
         return result
     except Exception as e:
         print(f"Error fetching quota id={quota_id}: {e}")
         return None
 
 
-def get_old_scratch_files(days=29):
+def _catalog_query(path, filters, fields):
     """
-    Return files in the scratch path whose creation time is older than `days` days.
-    Scans the NFS-mounted filesystem directly — no VAST API involved.
+    Run a VAST Catalog query through the VMS API (bigcatalogconfig/query_data)
+    and yield one dict per row, following `next` links if the server pages.
 
     Args:
-        days: minimum age in days
+        path:    directory to search under (trailing slash added if missing)
+        filters: dict like {'element_type': {'eq': 'FILE'},
+                            'creation_time': {'lt': <epoch ms>}}
+        fields:  list of Catalog column names to return
+    """
+    password = os.environ.get('TRACE_API_PASSWORD')
+    if not password:
+        raise RuntimeError("TRACE_API_PASSWORD env var not set")
+    headers = urllib3.make_headers(
+        basic_auth=f"{config.get('vast', 'username', 'admin')}:{password}")
+    headers['Accept'] = 'application/json'
+
+    # An unpaged query over all of scratch takes ~60 s and can return >100 MB.
+    timeout = urllib3.Timeout(connect=30,
+                              read=config.getint('vast', 'catalog_timeout', 600))
+    pm = urllib3.ProxyManager(proxy_url, cert_reqs='CERT_NONE', timeout=timeout)
+
+    if not path.endswith('/'):
+        path += '/'
+    url = f"https://{config.get('vast', 'address', '10.143.11.203')}/api/bigcatalogconfig/query_data/"
+    params = {
+        'path':      path,
+        'fields':    ','.join(fields),
+        'filters':   json.dumps(filters),
+        'page_size': 100000,
+    }
+    while url:
+        r = pm.request('GET', url, headers=headers, fields=params)
+        if r.status != 200:
+            raise Exception(f"VAST Catalog query failed ({r.status}): {r.data[:300]}")
+        body = json.loads(r.data.decode('utf-8'))
+        cols = body['prop_list']
+        for rec in body['results']:
+            yield dict(zip(cols, rec))
+        url    = body.get('next')  # full URL incl. query string
+        params = None
+
+
+def _cutoff_ms(days):
+    from datetime import datetime, timezone, timedelta
+    return int((datetime.now(tz=timezone.utc) - timedelta(days=days)).timestamp() * 1000)
+
+
+def _owner_resolver():
+    """Return f(row) -> owner name, using Catalog names and falling back to uid lookup."""
+    import pwd as _pwd
+    uid_names = {}
+
+    def resolve(f):
+        owner = f.get('owner_name') or f.get('login_name')
+        if owner:
+            return owner
+        uid = f.get('uid')
+        if uid not in uid_names:
+            try:
+                uid_names[uid] = _pwd.getpwuid(uid).pw_name
+            except (KeyError, TypeError):
+                uid_names[uid] = str(uid)
+        return uid_names[uid]
+    return resolve
+
+
+def get_old_scratch_files(days=30, scratch_path=None):
+    """
+    Return files under the scratch path created more than `days` days ago.
+
+    Uses the VAST Catalog, which records each file's true creation time. NFSv3
+    has no birth time, and st_ctime resets on chmod/chown/rename, so the
+    filesystem can't answer this. The Catalog is built from snapshots (every
+    30 min), so results can lag by up to about an hour; re-check a file on
+    disk before deleting it.
 
     Returns:
         list[dict]: sorted by owner ASC then size DESC, each dict has:
-            owner, path, size_bytes, size_human, ctime, age_days
+            owner, path, size_bytes, size_human, created, age_days
     """
-    import os as _os
-    import pwd as _pwd
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timezone
 
-    scratch_path = config.get('vast', 'scratch_path', '/trace/scratch')
-    cutoff_ts    = (datetime.now(tz=timezone.utc) - timedelta(days=days)).timestamp()
-    now          = datetime.now(tz=timezone.utc)
-
-    rows = []
-    for dirpath, dirnames, filenames in _os.walk(scratch_path):
-        for fname in filenames:
-            fpath = _os.path.join(dirpath, fname)
-            try:
-                st = _os.stat(fpath)
-            except OSError:
-                continue
-            if st.st_ctime > cutoff_ts:
-                continue
-            try:
-                owner = _pwd.getpwuid(st.st_uid).pw_name
-            except KeyError:
-                owner = str(st.st_uid)
-            ctime_dt = datetime.fromtimestamp(st.st_ctime, tz=timezone.utc)
-            rows.append({
-                'owner':      owner,
-                'path':       fpath,
-                'size_bytes': st.st_size,
-                'size_human': format_bytes(st.st_size),
-                'ctime':      ctime_dt.strftime('%Y-%m-%d %H:%M:%S UTC'),
-                'age_days':   (now - ctime_dt).days,
-            })
+    scratch_path = scratch_path or config.get('vast', 'scratch_path', '/trace/scratch')
+    now   = datetime.now(tz=timezone.utc)
+    owner = _owner_resolver()
+    rows  = []
+    for f in _catalog_query(
+            scratch_path,
+            {'element_type': {'eq': 'FILE'}, 'creation_time': {'lt': _cutoff_ms(days)}},
+            ['parent_path', 'name', 'size', 'owner_name', 'login_name', 'uid', 'creation_time']):
+        created = datetime.fromisoformat(f['creation_time'].rstrip('Z')).replace(tzinfo=timezone.utc)
+        size = f.get('size') or 0
+        rows.append({
+            'owner':      owner(f),
+            'path':       f['parent_path'] + f['name'],
+            'size_bytes': size,
+            'size_human': format_bytes(size),
+            'created':    created.strftime('%Y-%m-%d %H:%M:%S UTC'),
+            'age_days':   (now - created).days,
+        })
 
     rows.sort(key=lambda r: (r['owner'].lower(), -r['size_bytes']))
     return rows
+
+
+def _trace_group_name(owner):
+    """User's TRACE group(s) from Grouper as a display string ('' if none or on error)."""
+    try:
+        g = get_grouper_group(owner)
+    except Exception:
+        return ''
+    if not g:
+        return ''
+    return ', '.join(g) if isinstance(g, (list, tuple)) else str(g)
+
+
+def get_scratch_age_summary(days=30, scratch_path=None):
+    """
+    Per-owner totals of scratch files split at `days` days old (by creation time).
+
+    Runs two Catalog queries in parallel (older / newer than the cutoff), each
+    returning only owner and size.
+
+    Returns:
+        list[dict]: sorted by old_bytes DESC, each dict has:
+            owner, group, old_files, old_bytes, new_files, new_bytes, total_bytes
+            (group = the user's TRACE group from Grouper, '' if none)
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    scratch_path = scratch_path or config.get('vast', 'scratch_path', '/trace/scratch')
+    cutoff = _cutoff_ms(days)
+    fields = ['owner_name', 'login_name', 'uid', 'size']
+    owner  = _owner_resolver()
+
+    def tally(op):
+        totals = {}
+        for f in _catalog_query(scratch_path,
+                                {'element_type': {'eq': 'FILE'}, 'creation_time': {op: cutoff}},
+                                fields):
+            t = totals.setdefault(owner(f), [0, 0])
+            t[0] += 1
+            t[1] += f.get('size') or 0
+        return totals
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        # old: age >= days (created at or before the cutoff); new: age < days
+        old_f, new_f = ex.submit(tally, 'le'), ex.submit(tally, 'gt')
+        old, new = old_f.result(), new_f.result()
+
+    owners = set(old) | set(new)
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        groups = dict(zip(owners, ex.map(_trace_group_name, owners)))
+
+    rows = []
+    for o in owners:
+        of, ob = old.get(o, (0, 0))
+        nf, nb = new.get(o, (0, 0))
+        rows.append({'owner': o, 'group': groups[o], 'old_files': of, 'old_bytes': ob,
+                     'new_files': nf, 'new_bytes': nb, 'total_bytes': ob + nb})
+    rows.sort(key=lambda r: (-r['old_bytes'], r['owner'].lower()))
+    return rows
+
+
+def get_directory_sizes(quota_path, depth=2):
+    """
+    Exact file totals per subdirectory of `quota_path` from the VAST Catalog
+    (sum of file sizes, hard links counted once, i.e. the bytes the quota counts). Replaces the VMS
+    Capacity API, whose per-directory numbers are an estimate that varies by
+    10-25% between refreshes on small directories and can be stale.
+
+    Returns:
+        {'total_bytes', 'total_files',
+         'subdirectories': [{'path': 'a' or 'a/b', 'bytes', 'files'}, ...]}
+        for the first `depth` levels below quota_path. Files directly in
+        quota_path count only toward the totals.
+    """
+    from collections import defaultdict
+    root = quota_path.rstrip('/') + '/'
+    sizes = defaultdict(lambda: [0, 0])          # rel dir -> [bytes, files]
+    total_b = total_f = 0
+    for row in _catalog_query(root, {'element_type': {'eq': 'FILE'}}, ['parent_path', 'size', 'nlinks']):
+        # The Catalog lists a hard-linked file once per path; count each path as 1/nlinks of it
+        # so totals match the quota (which counts the data once). Links in two directories
+        # split the file between them.
+        share = 1 / max(row.get('nlinks') or 1, 1)
+        size = (row.get('size') or 0) * share
+        total_b += size
+        total_f += share
+        parent = row.get('parent_path') or ''
+        if not parent.startswith(root):
+            continue
+        parts = [p for p in parent[len(root):].split('/') if p]
+        for n in range(1, min(depth, len(parts)) + 1):
+            acc = sizes['/'.join(parts[:n])]
+            acc[0] += size
+            acc[1] += share
+    subdirs = [{'path': k, 'bytes': round(b), 'files': round(f)} for k, (b, f) in sizes.items()]
+    subdirs.sort(key=lambda d: d['path'])
+    return {'total_bytes': round(total_b), 'total_files': round(total_f), 'subdirectories': subdirs}
 
 
 def get_quota_for_user(andrew_id):
@@ -562,13 +583,13 @@ def get_quota_for_user(andrew_id):
     Get quota information for a specific user by:
     1. Query Grouper API for groups the user belongs to under the trace_groups stem
     2. Find the first group that matches a VAST quota
-    3. Return matching quota details with capacity breakdown
+    3. Return the matching quota
 
     Args:
         andrew_id: The username/andrew_id to query
 
     Returns:
-        dict: Complete quota information including capacity breakdown, or None if not found
+        dict: Quota information, or None if not found
     """
     try:
         # Step 1: Get group from Grouper
@@ -589,14 +610,6 @@ def get_quota_for_user(andrew_id):
 
         if not quota:
             return None
-
-        # Step 4: Get capacity breakdown for this quota
-        quota_path = quota.get('path')
-        if quota_path:
-            print(f"Fetching capacity breakdown for path: {quota_path}")
-            capacity_breakdown = get_capacity_breakdown(quota_path)
-            if capacity_breakdown:
-                quota['capacity_breakdown'] = capacity_breakdown
 
         return quota
 

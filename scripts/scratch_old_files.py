@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 """
-List files in /trace/scratch that were created 29+ days ago.
+List files in /trace/scratch that were created 30+ days ago.
 
-Scans the NFS-mounted filesystem directly — no VAST API needed.
+Uses the VAST Catalog (via the VMS API) for true file creation times; the NFS
+mount can't provide them. Catalog data can lag the filesystem by up to ~1 hour.
 Output: CSV sorted by owner (ascending), then file size (descending).
 
 Usage:
     cd /path/to/trace-vast-dashboard
     python scripts/scratch_old_files.py
-    python scripts/scratch_old_files.py --days 29 --path /trace/scratch -o old_files.csv
+    python scripts/scratch_old_files.py --days 30 --path /trace/scratch -o old_files.csv
     python scripts/scratch_old_files.py --dry-run   # print row count only, no CSV written
     python scripts/scratch_old_files.py --notify    # also email each user
 
 Requires:
     config.ini in the project root (or set VAST_QUOTA_CONFIG)
-    The scratch path must be NFS-mounted and readable on this machine.
+    TRACE_API_PASSWORD in the environment (VMS password for [vast] username)
+    VAST Catalog enabled on the cluster
 """
 
 import argparse
 import csv
 import os
-import pwd
 import smtplib
 import sys
 from datetime import datetime, timezone, timedelta
@@ -31,49 +32,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
 from modules.formatting import format_bytes
+from modules.vast_client import get_old_scratch_files
 
 
 # ---------------------------------------------------------------------------
 # Core logic
 # ---------------------------------------------------------------------------
-
-def fetch_old_files(scratch_path, cutoff_ts):
-    """
-    Walk scratch_path and return files whose ctime <= cutoff_ts.
-
-    Returns a list of dicts with keys:
-        owner, path, size_bytes, size_human, ctime, age_days
-    """
-    now  = datetime.now(tz=timezone.utc)
-    rows = []
-
-    print(f"Scanning {scratch_path}...", file=sys.stderr)
-    for dirpath, dirnames, filenames in os.walk(scratch_path):
-        for fname in filenames:
-            fpath = os.path.join(dirpath, fname)
-            try:
-                st = os.stat(fpath)
-            except OSError:
-                continue
-            if st.st_ctime > cutoff_ts:
-                continue
-            try:
-                owner = pwd.getpwuid(st.st_uid).pw_name
-            except KeyError:
-                owner = str(st.st_uid)
-            ctime_dt = datetime.fromtimestamp(st.st_ctime, tz=timezone.utc)
-            rows.append({
-                'owner':      owner,
-                'path':       fpath,
-                'size_bytes': st.st_size,
-                'size_human': format_bytes(st.st_size),
-                'ctime':      ctime_dt.strftime('%Y-%m-%d %H:%M:%S UTC'),
-                'age_days':   (now - ctime_dt).days,
-            })
-
-    rows.sort(key=lambda r: (r['owner'].lower(), -r['size_bytes']))
-    return rows
-
 
 def send_notifications(rows, days, dry_run=False):
     """
@@ -110,7 +74,7 @@ def send_notifications(rows, days, dry_run=False):
     for owner, files in sorted(by_owner.items()):
         to_addr    = f"{owner}@{user_domain}"
         file_lines = "\n".join(
-            f"  {r['size_human']:>10s}  created {r['ctime']}  {r['path']}"
+            f"  {r['size_human']:>10s}  created {r['created']}  {r['path']}"
             for r in files
         )
         total_human = format_bytes(sum(r['size_bytes'] for r in files))
@@ -151,7 +115,7 @@ TRACE Storage Team
 
 
 def write_csv(rows, output_file):
-    fieldnames = ['owner', 'path', 'size_bytes', 'size_human', 'ctime', 'age_days']
+    fieldnames = ['owner', 'path', 'size_bytes', 'size_human', 'created', 'age_days']
     with open(output_file, 'w', newline='') as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()
@@ -167,10 +131,10 @@ def main():
     parser = argparse.ArgumentParser(
         description="Export /trace/scratch files created N+ days ago to CSV"
     )
-    parser.add_argument('--days',  type=int, default=29,
-                        help='Minimum age in days (default: 29)')
+    parser.add_argument('--days',  type=int, default=30,
+                        help='Minimum age in days (default: 30)')
     parser.add_argument('--path',  default=config.get('vast', 'scratch_path', '/trace/scratch'),
-                        help='Filesystem path to scan (default: from config scratch_path)')
+                        help='Path to query in the VAST Catalog (default: from config scratch_path)')
     parser.add_argument('-o', '--output', default=None,
                         help='Output CSV filename (default: scratch_old_files_YYYYMMDD.csv)')
     parser.add_argument('--dry-run', action='store_true',
@@ -180,12 +144,11 @@ def main():
     args = parser.parse_args()
 
     cutoff_dt = datetime.now(tz=timezone.utc) - timedelta(days=args.days)
-    cutoff_ts = cutoff_dt.timestamp()
 
     print(f"Finding files in {args.path} created before {cutoff_dt.date()} "
           f"({args.days}+ days old)...", file=sys.stderr)
 
-    rows = fetch_old_files(args.path, cutoff_ts)
+    rows = get_old_scratch_files(args.days, args.path)
     print(f"Files matching criteria: {len(rows)}", file=sys.stderr)
 
     if args.dry_run:

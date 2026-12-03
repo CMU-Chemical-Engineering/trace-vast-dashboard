@@ -16,7 +16,8 @@
                     If this problem persists, please contact: 
                     <a href="mailto:checomp@andrew.cmu.edu">checomp@andrew.cmu.edu</a>
                 </p>
-                <a href="/" class="btn btn-primary">Return to Dashboard</a>
+                {% if show_back_button %}<a href="javascript:history.back()" class="btn btn-outline-secondary me-2">&larr; Back</a>{% endif %}
+                <a href="/dashboard" class="btn btn-primary">My Quota</a>
             </div>
         </div>
     </div>

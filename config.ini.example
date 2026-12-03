@@ -54,3 +54,7 @@ user_domain = andrew.cmu.edu
 #   View with: journalctl -u apache2 -f   (or your httpd service name)
 # Debug (debug=true): logs go to stderr + the file below (directory created automatically)
 file = /tmp/vast-dashboard/app.log
+
+[admin]
+# Quotas left off the All Quotas page (short names as shown in the Name column)
+hidden_quotas = cmu14, cmustaff, eceitstest, gpggrp, trialusers, trace-dev, pscstaff

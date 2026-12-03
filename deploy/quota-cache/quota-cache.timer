@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the quota dashboard's VAST data every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+OnBootSec=1min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

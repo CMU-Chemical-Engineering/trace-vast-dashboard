@@ -23,7 +23,8 @@
 <div class="row mt-4">
     <div class="col-md-12">
         <h1>All Quotas</h1>
-        <p class="lead text-muted">{{ quotas|length }} quota{{ 's' if quotas|length != 1 }} — click any row for the full report</p>
+        <p class="lead text-muted">{{ quotas|length }} quota{{ 's' if quotas|length != 1 }} — click a row for the full report; click a column header to sort</p>
+        {% include "_data_age.html" %}
     </div>
 </div>
 
@@ -31,34 +32,30 @@
     <div class="col-md-4">
         <input type="text" id="searchInput" class="form-control" placeholder="Filter by name or path…" oninput="filterTable()">
     </div>
-    <div class="col-md-8 text-end d-flex justify-content-end gap-2">
-        <a href="/admin/scratch-files" class="btn btn-outline-warning">Scratch File Age Report</a>
-        <a href="/dashboard" class="btn btn-outline-secondary">← Back to Dashboard</a>
-    </div>
 </div>
 
 <div class="row">
     <div class="col-md-12">
         <div class="card shadow-sm">
             <div class="table-responsive">
-                <table class="table table-sm table-hover mb-0" id="quotaTable">
+                <table class="table table-sm table-hover mb-0 js-sortable" id="quotaTable">
                     <thead class="table-light">
                         <tr>
-                            <th>Name</th>
-                            <th>Path</th>
-                            <th style="width:7rem;">Used</th>
-                            <th style="width:7rem;">Limit</th>
-                            <th style="width:10rem;">Usage</th>
+                            <th class="sortable" data-type="text">Name</th>
+                            <th class="sortable" data-type="text">Path</th>
+                            <th class="sortable" data-type="num" style="width:7rem;">Used</th>
+                            <th class="sortable" data-type="num" style="width:7rem;">Limit</th>
+                            <th class="sortable" data-type="num" aria-sort="descending" style="width:10rem;">Usage</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for q in quotas %}
                         <tr onclick="window.location='/admin/quota/{{ q.id }}'">
-                            <td>{{ q.name or '—' }}</td>
+                            <td><a href="/admin/quota/{{ q.id }}" class="link-dark text-decoration-none fw-semibold">{{ quota_label(q) }}</a></td>
                             <td><code>{{ q.path or '—' }}</code></td>
-                            <td>{{ q.used_effective_fmt }}</td>
-                            <td>{{ q.hard_limit_fmt }}</td>
-                            <td>
+                            <td data-sort="{{ q.used_effective or 0 }}">{{ q.used_effective_fmt }}</td>
+                            <td data-sort="{{ q.hard_limit or 0 }}">{{ q.hard_limit_fmt }}</td>
+                            <td data-sort="{{ q.usage_pct }}">
                                 <div class="d-flex align-items-center gap-2">
                                     <div class="usage-bar flex-grow-1">
                                         <div class="usage-bar-fill

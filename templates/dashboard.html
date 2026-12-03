@@ -21,8 +21,6 @@
     .collapse { display: block !important; }
     .table-responsive { overflow: visible !important; }
 
-    /* Show all child rows */
-    tr[class^="child-"] { display: table-row !important; }
 
     /* Page break control */
     .card { page-break-inside: avoid; }
@@ -43,11 +41,12 @@
 {% block content %}
 <div class="row no-print">
     <div class="col-md-12">
-        <h1 class="mt-4">Storage Quota Information</h1>
+        {% if back_url %}<a href="{{ back_url }}" class="d-inline-block mt-3 small">&larr; {{ back_label or 'Back' }}</a>{% endif %}
+        <h1 class="{{ 'mt-1' if back_url else 'mt-4' }}">{{ heading or 'My Quota' }}</h1>
         {% if is_search %}
-        <p class="lead">Quota information for: <strong>{{ displayed_user }}</strong> <a href="/dashboard" class="btn btn-sm btn-secondary ml-2">← Back to Dashboard</a></p>
+        <p class="lead">Quota for <strong>{{ displayed_user }}</strong> &middot; <code>{{ quota.path }}</code></p>
         {% else %}
-        <p class="lead">{{ quota.name }} <a href="{{ back_url | default('/dashboard') }}" class="btn btn-sm btn-secondary ml-2">← Back</a></p>
+        <p class="lead"><code>{{ quota.path }}</code></p>
         {% endif %}
 
         <div id="pdfToolbar" class="mb-3">
@@ -79,13 +78,13 @@
     <div class="col-md-12">
         <div class="card bg-light">
             <div class="card-body">
-                <h6 class="card-title">🔍 Search User Quota <span class="badge badge-warning">Debug Mode</span></h6>
-                <form method="get" action="/dashboard" class="form-inline">
-                    <input type="text" name="user" class="form-control mr-2" placeholder="Enter Andrew ID" required>
+                <h6 class="card-title">🔍 Search User Quota <span class="badge bg-warning text-dark">Debug Mode</span></h6>
+                <form method="get" action="/dashboard" class="d-flex flex-wrap gap-2">
+                    <input type="text" name="user" class="form-control w-auto" placeholder="Enter Andrew ID" required>
                     <input type="hidden" name="fetch" value="true">
                     <button type="submit" class="btn btn-primary">Search</button>
                     {% if is_search %}
-                    <a href="/dashboard" class="btn btn-outline-secondary ml-2">Clear</a>
+                    <a href="/dashboard" class="btn btn-outline-secondary">Clear</a>
                     {% endif %}
                 </form>
             </div>
@@ -106,7 +105,7 @@
                     <table class="table table-sm">
                         <tr><th>Path:</th><td><code>{{ quota.path }}</code></td></tr>
                         <tr><th>GUID:</th><td><code>{{ quota.guid }}</code></td></tr>
-                        <tr><th>State:</th><td><span class="badge bg-success">{{ quota.state }}</span></td></tr>
+                        <tr><th>State:</th><td>{% set st = (quota.state or '')|upper %}<span class="badge {{ 'bg-success' if st == 'OK' else ('bg-danger' if 'HARD' in st or 'BLOCK' in st else 'bg-warning text-dark') }}">{{ quota.state }}</span></td></tr>
                         {% if quota.cluster %}
                         <tr><th>Cluster:</th><td>{{ quota.cluster }}</td></tr>
                         {% endif %}
@@ -130,7 +129,7 @@
                     {# Right: used/quota + bar + secondary stats #}
                     <div class="col-md-9">
                         <div class="d-flex align-items-baseline gap-1 mb-1">
-                            <span class="fs-3 fw-semibold">{{ quota.used_logical }} / {{ quota.hard_limit }}</span>
+                            <span class="fs-3 fw-semibold">{{ quota.used_effective }} / {{ quota.hard_limit }}</span>
                             <span class="text-muted">used</span>
                         </div>
                         <div class="progress mb-1" role="progressbar"
@@ -172,87 +171,62 @@
                 </div>
                 {% endif %}
 
-                {% if quota.capacity_breakdown %}
+                {% set ds = quota.dir_sizes %}
                 <h5 class="mt-4">
                     Usage by Directory
-                    <span data-bs-toggle="tooltip" data-bs-placement="right"
-                          data-bs-title="Physical disk usage and logical data size by directory"
-                          style="cursor: help;">ℹ️</span>
+                    <button type="button" class="info-btn" aria-label="About usage by directory"
+                            data-bs-toggle="popover" data-bs-placement="right" data-bs-title="Usage by directory"
+                            data-bs-content="Total size and number of files in each subdirectory, added up from VAST's file catalog (the same bytes the quota counts). Rebuilt every 6 hours; the catalog itself can be up to an hour behind, so this can differ slightly from the usage above. Click a directory to see the folders inside it; click a column header to sort.">&#9432;</button>
                 </h5>
-
-                {% if quota.capacity_breakdown.subdirectories %}
-                {% set top_level_count = namespace(value=0) %}
-                {% for subdir in quota.capacity_breakdown.subdirectories %}
-                    {% if '/' not in subdir.path and subdir.logical_bytes > 0 %}
-                        {% set top_level_count.value = top_level_count.value + 1 %}
-                    {% endif %}
-                {% endfor %}
+                {% if not ds %}
+                <p class="text-muted"><em>Directory sizes haven't been built yet (they are rebuilt every 6 hours).</em></p>
+                {% else %}
+                {% set rows = ds.subdirectories|selectattr('bytes')|list %}
+                {% set top = rows|rejectattr('path', 'contains', '/')|sort(attribute='bytes', reverse=True)|list %}
+                <p class="small text-muted mb-2">
+                    {{ "{:,}".format(ds.total_files) }} files, {{ ds.total_bytes|filesize }} &middot;
+                    as of {{ ds.built_at|localtime }} (VAST Catalog, rebuilt every 6 hours)
+                </p>
+                {% if top %}
                 <div class="mb-3">
                     <button class="btn btn-sm btn-outline-primary" type="button" data-bs-toggle="collapse" data-bs-target="#subdirTable" aria-expanded="true" aria-controls="subdirTable" id="subdirToggleBtn">
-                        <span id="toggleIcon">▼</span> Show Top-Level Subdirectories ({{ top_level_count.value }})
+                        <span id="toggleIcon">▼</span> Show Top-Level Subdirectories ({{ top|length }})
                     </button>
                 </div>
-                <div class="collapse show" id="subdirTable">
-                    {# Header row #}
-                    <div style="display: flex; align-items: center; padding: 0.25rem 0.25rem; border-bottom: 2px solid #dee2e6; font-weight: 600; color: #6c757d; font-size: 0.875em;">
-                        <span style="flex: 1;">Subdirectory Path</span>
-                        <span style="width: 7rem; text-align: right; flex-shrink: 0;">Used (GB)</span>
-                        <span style="width: 5rem; text-align: right; flex-shrink: 0; margin-left: 1.5rem; padding-left: 1.5rem; border-left: 1px solid #dee2e6;">
-                            <span data-bs-toggle="tooltip" data-bs-title="This directory's logical data size as % of the total quota limit" style="cursor: help;">% of Quota</span>
-                        </span>
-                    </div>
-                    {# Data rows #}
-                    {% for subdir in quota.capacity_breakdown.subdirectories|sort(attribute='logical_bytes', reverse=True) %}
-                    {% if '/' not in subdir.path and subdir.logical_bytes > 0 %}
-                    {% set has_children = namespace(value=false) %}
-                    {% for child in quota.capacity_breakdown.subdirectories %}
-                        {% if child.path.startswith(subdir.path + '/') and child.path.count('/') <= 2 and child.logical_bytes > 0 %}
-                            {% set has_children.value = true %}
-                        {% endif %}
+                <div class="collapse show table-responsive" id="subdirTable">
+                <table class="table table-sm mb-0 js-sortable sort-groups" id="dirTable">
+                    <thead class="table-light">
+                        <tr>
+                            <th class="sortable" data-type="text">Subdirectory</th>
+                            <th class="sortable text-end" data-type="num" aria-sort="descending" style="width:8rem;">Size</th>
+                            <th class="sortable text-end" data-type="num" style="width:8rem;">Files</th>
+                            <th class="sortable text-end" data-type="num" style="width:7rem;">% of Quota</th>
+                        </tr>
+                    </thead>
+                    {% for subdir in top %}
+                    {% set children = rows|selectattr('path', 'startswith', subdir.path ~ '/')|sort(attribute='bytes', reverse=True)|list %}
+                    {% set idx = loop.index %}
+                    <tbody class="dir-group">
+                        <tr {% if children %}onclick="toggleChildren({{ idx }})" style="cursor: pointer;"{% endif %}>
+                            <td data-sort="{{ subdir.path }}">
+                                <span {% if children %}id="icon-{{ idx }}" data-icon="{{ idx }}"{% endif %} style="display: inline-block; width: 15px;">{{ '▶' if children }}</span>
+                                <code>{{ subdir.path }}</code>
+                            </td>
+                            <td class="text-end text-nowrap" data-sort="{{ subdir.bytes }}">{{ subdir.bytes|filesize }}</td>
+                            <td class="text-end text-muted" data-sort="{{ subdir.files }}">{{ "{:,}".format(subdir.files) }}</td>
+                            <td class="text-end" data-sort="{{ subdir.bytes }}">{% if quota.hard_limit_bytes %}{{ "{:.1f}".format(subdir.bytes / quota.hard_limit_bytes * 100) }}%{% endif %}</td>
+                        </tr>
+                        {% for child in children %}
+                        <tr class="child-row table-light" data-parent="{{ idx }}" style="display: none;">
+                            <td data-sort="{{ child.path }}"><span style="display: inline-block; width: 35px;"></span><code style="font-size: 0.9em;">{{ child.path }}</code></td>
+                            <td class="text-end text-nowrap" data-sort="{{ child.bytes }}">{{ child.bytes|filesize }}</td>
+                            <td class="text-end text-muted" data-sort="{{ child.files }}">{{ "{:,}".format(child.files) }}</td>
+                            <td class="text-end" data-sort="{{ child.bytes }}">{% if quota.hard_limit_bytes %}{{ "{:.1f}".format(child.bytes / quota.hard_limit_bytes * 100) }}%{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
                     {% endfor %}
-                    <div style="display: flex; align-items: center; padding: 0.25rem 0.25rem; border-bottom: 1px solid #dee2e6; cursor: {% if has_children.value %}pointer{% else %}default{% endif %};"
-                        {% if has_children.value %}onclick="toggleChildren('{{ subdir.path }}')"{% endif %}>
-                        <span style="flex: 1;">
-                            {% if has_children.value %}
-                            <span id="icon-{{ subdir.path }}" style="display: inline-block; width: 15px;">▶</span>
-                            {% else %}
-                            <span style="display: inline-block; width: 15px;"></span>
-                            {% endif %}
-                            <code>{{ subdir.path }}</code>
-                        </span>
-                        <span style="width: 7rem; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0;">{{ "{:,.2f}".format(subdir.logical_bytes / (1000**3)) }}</span>
-                        <span style="width: 5rem; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; margin-left: 1.5rem; padding-left: 1.5rem; border-left: 1px solid #dee2e6;">
-                            {% if quota.hard_limit_bytes %}
-                            {% set pct = subdir.logical_bytes / quota.hard_limit_bytes * 100 %}
-                            {{ "{:.1f}".format(pct) }}%
-                            {% endif %}
-                        </span>
-                    </div>
-
-                    {# Child rows (hidden by default) #}
-                    {% for child in quota.capacity_breakdown.subdirectories|sort(attribute='logical_bytes', reverse=True) %}
-                        {% if child.path.startswith(subdir.path + '/') and child.logical_bytes > 0 %}
-                            {% set depth = child.path.count('/') %}
-                            {% if depth <= 2 %}
-                            <div class="child-{{ subdir.path }}" style="display: none; background-color: #f8f9fa; border-bottom: 1px solid #dee2e6; align-items: center; padding: 0.25rem 0.25rem;">
-                                <span style="flex: 1;">
-                                    <span style="display: inline-block; width: {{ depth * 20 }}px;"></span>
-                                    <span style="display: inline-block; width: 15px;"></span>
-                                    <code style="font-size: 0.9em;">{{ child.path }}</code>
-                                </span>
-                                <span style="width: 7rem; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0;">{{ "{:,.2f}".format(child.logical_bytes / (1000**3)) }}</span>
-                                <span style="width: 5rem; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; margin-left: 1.5rem; padding-left: 1.5rem; border-left: 1px solid #dee2e6;">
-                                    {% if quota.hard_limit_bytes %}
-                                    {% set child_pct = child.logical_bytes / quota.hard_limit_bytes * 100 %}
-                                    {{ "{:.1f}".format(child_pct) }}%
-                                    {% endif %}
-                                </span>
-                            </div>
-                            {% endif %}
-                        {% endif %}
-                    {% endfor %}
-                    {% endif %}
-                    {% endfor %}
+                </table>
                 </div>
                 {% else %}
                 <p class="text-muted"><em>No subdirectories found</em></p>
@@ -264,13 +238,14 @@
                     const subdirTable = document.getElementById('subdirTable');
                     const toggleIcon = document.getElementById('toggleIcon');
 
-                    subdirTable.addEventListener('show.bs.collapse', function () {
-                        toggleIcon.textContent = '▼';
-                    });
-
-                    subdirTable.addEventListener('hide.bs.collapse', function () {
-                        toggleIcon.textContent = '▶';
-                    });
+                    if (subdirTable && toggleIcon) {   // absent when there are no subdirectories
+                        subdirTable.addEventListener('show.bs.collapse', function () {
+                            toggleIcon.textContent = '▼';
+                        });
+                        subdirTable.addEventListener('hide.bs.collapse', function () {
+                            toggleIcon.textContent = '▶';
+                        });
+                    }
 
                     // Initialize Bootstrap 5 tooltips
                     document.addEventListener('DOMContentLoaded', function () {
@@ -282,7 +257,7 @@
 
                     // Save as PDF
                     function printPDF(mode) {
-                        var allChildRows = document.querySelectorAll('[class^="child-"]');
+                        var allChildRows = document.querySelectorAll('.child-row');
                         var previousDisplayStates = [];
 
                         // Set PDF filename via document title
@@ -295,10 +270,10 @@
                             // Expand all child rows and update icons
                             allChildRows.forEach(function(row) {
                                 previousDisplayStates.push(row.style.display);
-                                row.style.display = 'flex';
+                                row.style.display = '';
                             });
                             // Set all expand icons to ▼
-                            document.querySelectorAll('[id^="icon-"]').forEach(function(icon) {
+                            document.querySelectorAll('[data-icon]').forEach(function(icon) {
                                 icon.textContent = '▼';
                             });
                         }
@@ -316,9 +291,8 @@
                                 row.style.display = previousDisplayStates[i];
                             });
                             // Restore icons based on actual row visibility
-                            document.querySelectorAll('[id^="icon-"]').forEach(function(icon) {
-                                var path = icon.id.replace('icon-', '');
-                                var firstChild = document.querySelector('.child-' + path.replace(/[\/\\.]/g, '\\$&'));
+                            document.querySelectorAll('[data-icon]').forEach(function(icon) {
+                                var firstChild = document.querySelector('.child-row[data-parent="' + icon.dataset.icon + '"]');
                                 icon.textContent = (firstChild && firstChild.style.display !== 'none') ? '▼' : '▶';
                             });
                         }
@@ -329,18 +303,13 @@
                     }
 
                     // Toggle child directories
-                    function toggleChildren(parentPath) {
-                        // Escape special characters for use in querySelector
-                        const escapedPath = parentPath.replace(/[\/\\.]/g, '\\$&');
-                        const children = document.querySelectorAll('.child-' + escapedPath);
-                        const icon = document.getElementById('icon-' + parentPath);
-
+                    function toggleChildren(idx) {
+                        const children = document.querySelectorAll('.child-row[data-parent="' + idx + '"]');
+                        const icon = document.getElementById('icon-' + idx);
                         const isVisible = children[0] && children[0].style.display !== 'none';
-
                         children.forEach(function(child) {
-                            child.style.display = isVisible ? 'none' : 'flex';
+                            child.style.display = isVisible ? 'none' : '';
                         });
-
                         if (icon) {
                             icon.textContent = isVisible ? '▶' : '▼';
                         }
@@ -353,9 +322,7 @@
 
 <div class="row mt-4">
     <div class="col-md-12">
-        <p class="text-muted">
-            <small>Last updated: {{ "now"|string }}</small>
-        </p>
+        {% include "_data_age.html" %}
     </div>
 </div>
 {% endblock %}

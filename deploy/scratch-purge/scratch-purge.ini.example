@@ -1,0 +1,56 @@
+# /etc/scratch-purge/scratch-purge.ini  (mode 0640 root:root)
+# VMS password goes in /etc/scratch-purge/env as TRACE_API_PASSWORD=... (mode 0600)
+
+[catalog]
+# VMS hostname (must match its TLS certificate) and API user (read access to the Catalog)
+vms_address = wec-vast-01.wec.local.cmu.edu
+vms_user = trace-vapir-svc
+# HTTP proxy to reach VMS, if this host has no direct route (blank = direct)
+proxy = http://proxy.cmu.edu:3128
+timeout = 900
+# TLS is verified against the system CA store. ca_bundle = /path/ca.pem to override;
+# tls_verify = false only as a last resort.
+tls_verify = true
+# Path as VAST sees it (the export path), e.g. /trace/scratch
+catalog_root = /trace/scratch
+
+[purge]
+# Where catalog_root is mounted on this host
+local_root = /trace/scratch
+# Blank = Catalog-only report (scratch not mounted on this host): files aren't
+# checked on disk, nothing is deleted, and delete = true is refused.
+max_age_days = 30
+# Local hour of the daily run (must match the timer's first OnCalendar)
+run_hour = 2
+# false = report only (nothing is deleted)
+delete = false
+# Refuse to delete anything if more than this many files are eligible in one run (0 = no cap)
+max_delete_per_run = 0
+state_dir = /var/lib/scratch-purge
+
+[report]
+# false = no mail at all; reports are still written to state_dir/reports/
+email = false
+recipients = rwalsh@andrew.cmu.edu, jdawber@andrew.cmu.edu
+from_address = trace-support@andrew.cmu.edu
+smtp_host = smtp.andrew.cmu.edu
+smtp_port = 587
+smtp_starttls = true
+# Leave blank for unauthenticated relay; otherwise set SMTP_PASSWORD in the env file
+smtp_user =
+timezone = America/New_York
+# Email attaches the report and the gzipped CSV while their total stays under this
+attach_max_mb = 20
+
+[upload]
+# Copy each daily run's file list (deletion_list_YYYY-MM-DD.csv.gz + .json) and report
+# to the dashboard (sftp, key auth), shown at /admin/scratch-files. A failed upload
+# makes the run exit 1 but changes nothing else; files stay in state_dir/reports/.
+enabled = false
+host = trace-vast-dashboard.wec.local.cmu.edu
+user = purge-upload
+remote_dir = /var/lib/scratch-purge-reports
+# install.sh creates the key and records the host key here
+ssh_key = /etc/scratch-purge/upload_key
+known_hosts = /etc/scratch-purge/upload_known_hosts
+timeout = 600
