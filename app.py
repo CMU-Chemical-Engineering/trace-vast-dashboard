@@ -62,6 +62,18 @@ def _isotime_filter(value):
         return value
 
 
+@app.template_filter('duration')
+def duration_filter(seconds):
+    """3725 -> '1h 2m', 250 -> '4m 10s', 42 -> '42s'."""
+    try:
+        s = int(seconds)
+    except (TypeError, ValueError):
+        return '—'
+    h, rem = divmod(s, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}h {m}m" if h else f"{m}m {s}s" if m else f"{s}s"
+
+
 @app.template_filter('filesize')
 def _filesize_filter(n):
     return format_bytes(n) if n else '0 B'
@@ -377,6 +389,7 @@ def admin_scratch_files():
     built_at = data.get('built_at')
     stale = bool(built_at) and now - built_at > 1.5 * _SUMMARY_INTERVAL_H * 3600
     failed = bool(data.get('last_error')) and (data.get('last_attempt_at') or 0) >= (built_at or 0)
+    runs = _purge_reports()
     return render_template('admin_scratch_files.html',
                            current_user=current_user,
                            debug_mode=app.debug,
@@ -389,7 +402,8 @@ def admin_scratch_files():
                            interval_h=_SUMMARY_INTERVAL_H,
                            stale=stale,
                            failed=failed,
-                           runs=_purge_reports(),
+                           runs=runs,
+                           running=_purge_running(),
                            reports_dir=_PURGE_REPORTS_DIR)
 
 
@@ -442,8 +456,40 @@ def _purge_reports():
         meta['has_csv'] = os.path.exists(csv_path)
         meta['csv_gz_bytes'] = os.path.getsize(csv_path) if meta['has_csv'] else 0
         meta['has_txt'] = os.path.exists(_purge_report_path(day, 'txt'))
+        if meta.get('duration_s') is None:
+            # Runs before 2026-12-03 didn't record it: upload time - start time is within seconds.
+            try:
+                from datetime import datetime
+                meta['duration_s'] = max(0, round(os.path.getmtime(path)
+                                                  - datetime.fromisoformat(meta['run_at']).timestamp()))
+            except (KeyError, ValueError, TypeError, OSError):
+                pass
         runs.append(meta)
     return sorted(runs, key=lambda m: m['date'], reverse=True)
+
+
+# A run uploads running.json when it starts and removes it when it finishes (even on
+# failure). One older than this is left over from a run that was killed.
+_PURGE_RUNNING_STALE_S = 3 * 3600
+
+
+def _purge_running():
+    """The in-progress run (dict) from running.json, or None."""
+    from datetime import datetime
+    path = os.path.join(_PURGE_REPORTS_DIR, 'running.json')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            info = json.load(fh)
+        started = datetime.fromisoformat(info['started_at']).timestamp()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning(f"Unreadable purge running marker {path}: {e}")
+        return None
+    info['started_ts'] = started
+    info['elapsed_s'] = max(0, time.time() - started)
+    info['stale'] = info['elapsed_s'] > _PURGE_RUNNING_STALE_S
+    return info
 
 
 def _purge_report_path(day, kind):

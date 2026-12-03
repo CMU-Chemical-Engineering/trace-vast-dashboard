@@ -383,27 +383,59 @@ class TestRun(unittest.TestCase):
         self.assertEqual([r['status'] for r in self.file_list()], ['would_delete'])
         self.assertTrue(os.path.exists(self.old))
 
-    def test_upload_sends_csv_report_then_json(self):
+    def test_upload_marks_running_then_sends_csv_report_json_and_clears_marker(self):
         rc, calls = self.run_upload()
         self.assertEqual(rc, 0)
-        [(cmd, batch)] = calls
+        [(cmd, marker), (_, batch)] = calls
         self.assertEqual(cmd[:3], ['sftp', '-b', '-'])
         self.assertEqual(cmd[-1], 'purge-upload@dash.example')
         self.assertIn('BatchMode=yes', cmd)
+        # 1st connection: running.json goes up before the slow Catalog query
+        self.assertIn('put "', marker)
+        self.assertIn('"/srv/r/running.json.part"', marker)
+        with open(os.path.join(self.state, 'running.json')) as fh:
+            info = json.load(fh)
+        self.assertEqual(set(info), {'host', 'pid', 'started_at', 'catalog_root', 'dry_run'})
+        # 2nd connection: csv, txt, json, then the marker is removed in the same batch
         puts = [l.split('"')[3] for l in batch.splitlines() if l.startswith('put ')]
         self.assertTrue(puts[2].endswith('.json.part') and puts[1].endswith('.txt.part'))
         self.assertTrue(puts[0].startswith('/srv/r/deletion_list_') and puts[0].endswith('.csv.gz.part'))
         self.assertIn('rename "/srv/r/', batch)
+        self.assertEqual(batch.splitlines()[-1], '-rm "/srv/r/running.json"')
+        [j] = [n for n in os.listdir(os.path.join(self.state, 'reports')) if n.endswith('.json')]
+        with open(os.path.join(self.state, 'reports', j)) as fh:
+            self.assertGreaterEqual(json.load(fh)['duration_s'], 0)
 
     def test_upload_failure_returns_1_but_records_run(self):
         rc, calls = self.run_upload(sftp_rc=255)
-        self.assertEqual((rc, len(calls)), (1, 1))
+        # marker upload fails (run continues), report upload fails, no marker to clear
+        self.assertEqual((rc, len(calls)), (1, 2))
         self.assertFalse(os.path.exists(self.old))
         self.assertIn('last_run_date', self.state_json())
 
+    def test_marker_cleared_when_run_crashes(self):
+        calls = []
+
+        def fake_run(cmd, input, **kw):
+            calls.append(input)
+            return sp.subprocess.CompletedProcess(cmd, 0, '', '')
+        self.cfg['upload'] = {'enabled': 'true', 'host': 'h', 'user': 'u', 'remote_dir': '/srv/r'}
+        args = sp.argparse.Namespace(now=None, dry_run=False, force=True, force_report=False,
+                                     no_email=False, to=None, catalog_file=self.rows,
+                                     dump_catalog=None, report_out=None, upload=True)
+        with mock.patch.object(sp.subprocess, 'run', fake_run), \
+                mock.patch.object(sp, 'classify', side_effect=RuntimeError('boom')), \
+                self.assertRaises(RuntimeError):
+            sp.run(args, self.cfg)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1].strip(), '-rm "/srv/r/running.json"')
+
     def test_manual_run_uploads_only_with_flag(self):
         self.assertEqual(self.run_upload(dry_run=True)[1], [])
-        self.assertEqual(len(self.run_upload(dry_run=True, upload=True)[1]), 1)
+        self.assertEqual(len(self.run_upload(dry_run=True, upload=True)[1]), 2)
+
+    def test_now_and_dump_never_mark_running(self):
+        self.assertEqual(self.run_upload(now='2026-12-31T02:00:00-05:00', upload=True)[1], [])
 
     def test_report_has_no_file_lines_csv_complete(self):
         now = datetime(2026, 11, 12, 9, tzinfo=ET).astimezone(timezone.utc)

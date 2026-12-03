@@ -3,6 +3,7 @@
 {% block title %}Scratch Age &amp; Purge{% endblock %}
 
 {% block head %}
+{% if running and not running.stale %}<meta http-equiv="refresh" content="30">{% endif %}
 <style>
     #summaryTable td.num, #summaryTable th.num { text-align: right; white-space: nowrap; }
     #summaryTable tfoot td { font-weight: 600; border-top: 2px solid #dee2e6; }
@@ -21,6 +22,24 @@
 </div>
 
 <h2 class="h4 mt-3" id="purge-runs">Daily purge runs</h2>
+{% if running %}
+{% set last = (runs|selectattr('duration_s')|first) if runs else none %}
+<div class="alert {{ 'alert-warning' if running.stale else 'alert-primary' }} d-flex align-items-center gap-2" role="status">
+    {% if not running.stale %}<div class="spinner-border spinner-border-sm flex-shrink-0" aria-hidden="true"></div>{% endif %}
+    <div>
+    {% if running.stale %}
+        <b>A purge run started {{ running.elapsed_s|duration }} ago and never reported finishing</b>
+        (on {{ running.host }}, {{ running.started_ts|localtime }}). It was probably killed:
+        check <code>journalctl -u scratch-purge</code> on {{ running.host }}.
+    {% else %}
+        <b>{{ 'Dry run' if running.dry_run else 'Purge run' }} in progress</b> on {{ running.host }}:
+        started {{ running.started_ts|localtime }}, running for {{ running.elapsed_s|duration }}{% if last %}
+        (the last run took {{ last.duration_s|duration }}){% endif %}.
+        This page refreshes every 30 seconds.
+    {% endif %}
+    </div>
+</div>
+{% endif %}
 {% if runs %}
 <p class="text-muted small">One row per daily run (newest first, kept one year). <b>Deleted</b> = removed that run
 (<b>would delete</b> on a dry run), <b>tomorrow</b> = files the next run will delete. The CSV lists every file with its status.</p>
@@ -30,7 +49,7 @@
         <tr>
             <th>Run date</th><th>Mode</th>
             <th class="text-end">Deleted</th><th class="text-end">Skipped</th>
-            <th class="text-end">Tomorrow</th><th>Files</th>
+            <th class="text-end">Tomorrow</th><th class="text-end">Duration</th><th>Files</th>
         </tr>
     </thead>
     <tbody>
@@ -43,6 +62,7 @@
             <td class="text-end">{{ "{:,}".format(done.get('files', 0)) }} <span class="text-muted small">({{ done.get('bytes', 0)|filesize }})</span></td>
             <td class="text-end">{{ "{:,}".format(sm.get('skipped', {}).get('files', 0)) }}</td>
             <td class="text-end">{{ "{:,}".format(sm.get('tomorrow', {}).get('files', 0)) }} <span class="text-muted small">({{ sm.get('tomorrow', {}).get('bytes', 0)|filesize }})</span></td>
+            <td class="text-end text-nowrap">{{ r.duration_s|duration }}</td>
             <td class="text-nowrap">
                 {% if r.has_csv %}<a class="btn btn-sm btn-outline-primary" href="/admin/scratch-purge/{{ r.date }}/files.csv.gz" title="Gzipped CSV">CSV.gz ({{ r.csv_gz_bytes|filesize }})</a>
                 <a class="btn btn-sm btn-outline-primary" href="/admin/scratch-purge/{{ r.date }}/files.csv" title="Uncompressed, about 9x larger">CSV</a>{% endif %}

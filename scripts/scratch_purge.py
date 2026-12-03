@@ -493,21 +493,12 @@ def write_file_list(path, today, tomorrow, tz):
     return dict(summary)
 
 
-def upload_reports(cfg, files):
-    """
-    sftp `files` to [upload] user@host:remote_dir. Each file is written as
-    <name>.part and renamed, so the dashboard never lists a half-written file.
-    Raises on failure.
-    """
+RUNNING_MARKER = 'running.json'   # on the dashboard while a run is in progress
+
+
+def _sftp_batch(cfg, batch):
+    """Run sftp batch commands against [upload] user@host. Raises on failure."""
     host, user = cfg.get('upload', 'host'), cfg.get('upload', 'user')
-    remote_dir = cfg.get('upload', 'remote_dir', fallback='.').rstrip('/') or '/'
-    batch = []
-    for f in files:
-        name = os.path.basename(f)
-        if any(c in name for c in '"\\\n') or any(c in f for c in '"\n'):
-            raise ValueError(f"unsafe file name for sftp batch: {f!r}")
-        dest = f"{remote_dir}/{name}"
-        batch += [f'put "{f}" "{dest}.part"', f'-rm "{dest}"', f'rename "{dest}.part" "{dest}"']
     cmd = ['sftp', '-b', '-', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
            '-o', f"ConnectTimeout={cfg.getint('upload', 'connect_timeout', fallback=30)}"]
     if cfg.get('upload', 'ssh_key', fallback=''):
@@ -520,8 +511,44 @@ def upload_reports(cfg, files):
     if r.returncode != 0:
         raise RuntimeError(f"sftp to {user}@{host} failed (rc={r.returncode}): "
                            f"{(r.stderr or r.stdout).strip()[-500:]}")
-    log.info("Uploaded %s to %s@%s:%s", ', '.join(os.path.basename(f) for f in files),
-             user, host, remote_dir)
+
+
+def _remote_dir(cfg):
+    return cfg.get('upload', 'remote_dir', fallback='.').rstrip('/') or '/'
+
+
+def upload_reports(cfg, files, remove=()):
+    """
+    sftp `files` to [upload] user@host:remote_dir, then delete the `remove`
+    names there. Each file is written as <name>.part and renamed, so the
+    dashboard never lists a half-written file. Raises on failure.
+    """
+    remote_dir = _remote_dir(cfg)
+    batch = []
+    for f in files:
+        name = os.path.basename(f)
+        if any(c in name for c in '"\\\n') or any(c in f for c in '"\n'):
+            raise ValueError(f"unsafe file name for sftp batch: {f!r}")
+        dest = f"{remote_dir}/{name}"
+        batch += [f'put "{f}" "{dest}.part"', f'-rm "{dest}"', f'rename "{dest}.part" "{dest}"']
+    batch += [f'-rm "{remote_dir}/{name}"' for name in remove]
+    _sftp_batch(cfg, batch)
+    log.info("Uploaded %s to %s@%s:%s", ', '.join(os.path.basename(f) for f in files) or '(nothing)',
+             cfg.get('upload', 'user'), cfg.get('upload', 'host'), remote_dir)
+
+
+def upload_running_marker(cfg, state_dir, started, dry_run):
+    """Put running.json on the dashboard so it can show that a run is in progress."""
+    path = os.path.join(state_dir, RUNNING_MARKER)
+    with open(path, 'w') as fh:
+        json.dump({'host': os.uname().nodename, 'pid': os.getpid(), 'started_at': started.isoformat(),
+                   'catalog_root': cfg.get('catalog', 'catalog_root'), 'dry_run': dry_run}, fh)
+    upload_reports(cfg, [path])
+
+
+def clear_running_marker(cfg):
+    _sftp_batch(cfg, [f'-rm "{_remote_dir(cfg)}/{RUNNING_MARKER}"'])
+    log.info("Cleared %s on %s", RUNNING_MARKER, cfg.get('upload', 'host'))
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +581,30 @@ def run(args, cfg):
         log.info("Already ran today (%s); nothing to do", state['last_run_date'])
         return 0
 
+    dry_run = args.dry_run or not cfg.getboolean('purge', 'delete', fallback=False)
+    # Runs that upload their reports also flag themselves as running on the dashboard.
+    uploading = (cfg.getboolean('upload', 'enabled', fallback=False) and (not manual or args.upload)
+                 and not args.now and not args.dump_catalog)
+    marker = {'up': False}
+    if uploading:
+        try:
+            upload_running_marker(cfg, state_dir, now, dry_run)
+            marker['up'] = True
+        except Exception:
+            log.warning("could not upload the running marker; continuing", exc_info=True)
+    try:
+        return _run_purge(args, cfg, tz, max_age, now, local_now, next_run, manual, dry_run,
+                          state_dir, state_path, state, uploading, marker)
+    finally:
+        if marker['up']:
+            try:
+                clear_running_marker(cfg)
+            except Exception:
+                log.warning("could not clear the running marker on the dashboard", exc_info=True)
+
+
+def _run_purge(args, cfg, tz, max_age, now, local_now, next_run, manual, dry_run,
+               state_dir, state_path, state, uploading, marker):
     rows = load_rows(cfg, args, next_run - max_age)
     if args.dump_catalog:
         with open(args.dump_catalog, 'w') as fh:
@@ -565,7 +616,6 @@ def run(args, cfg):
     log.info("now=%s next_run=%s today=%d tomorrow=%d", local_now.isoformat(),
              next_run.astimezone(tz).isoformat(), len(today), len(tomorrow))
 
-    dry_run = args.dry_run or not cfg.getboolean('purge', 'delete', fallback=False)
     with open(os.path.join(state_dir, 'deleted.tsv'), 'a') as dl:
         stats, skipped = delete_files(today, cfg, dry_run, dl)
     log.info("deletion%s: %s, skipped=%d", " (dry run)" if dry_run else "", dict(stats), len(skipped))
@@ -589,6 +639,7 @@ def run(args, cfg):
                        'catalog_root': cfg.get('catalog', 'catalog_root'), 'dry_run': dry_run,
                        'catalog_only': not cfg.get('purge', 'local_root', fallback='').strip(),
                        'max_age_days': max_age.days, 'next_run': next_run.isoformat(),
+                       'duration_s': round((datetime.now(timezone.utc) - now).total_seconds()),
                        'summary': summary}, fh, indent=1)
         os.replace(json_path + '.tmp', json_path)
         saved = [csv_path, report_path, json_path]   # json last: the dashboard lists by it
@@ -608,9 +659,10 @@ def run(args, cfg):
             rc = 1
 
     # Manual runs (--dry-run / --now / --force) only upload with --upload.
-    if saved and cfg.getboolean('upload', 'enabled', fallback=False) and (not manual or args.upload):
+    if saved and uploading:
         try:
-            upload_reports(cfg, saved)
+            upload_reports(cfg, saved, remove=[RUNNING_MARKER] if marker['up'] else [])
+            marker['up'] = False
         except Exception:
             log.exception("could not upload the reports (saved under %s/reports/)", state_dir)
             rc = 1
