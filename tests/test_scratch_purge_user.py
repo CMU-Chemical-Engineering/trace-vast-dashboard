@@ -97,6 +97,30 @@ class TestUserCleanup(unittest.TestCase):
         self.run_tool('--delete')
         self.assertTrue(os.path.exists(target))
 
+    def test_outputs_never_follow_symlinks_or_overwrite(self):
+        self.add('shen/sim/old.dat', 31)
+        victim = os.path.join(self.tmp.name, 'victim')
+        open(victim, 'w').write('keep')
+        os.symlink(victim, self.out)
+        with self.assertRaises(OSError):
+            self.run_tool()
+        self.assertEqual(open(victim).read(), 'keep')
+        dump = os.path.join(self.tmp.name, 'dump.json')
+        os.symlink(victim, dump)
+        with self.assertRaises(OSError):
+            spu.main(['--config', self.cfg, '--owner', ME, '--path', '/trace/scratch/shen',
+                      '--catalog-file', self.catalog, '--dump-catalog', dump])
+        self.assertEqual(open(victim).read(), 'keep')
+
+    def test_default_list_goes_to_state_dir(self):
+        self.add('shen/sim/old.dat', 31)
+        with open(self.catalog, 'w') as fh:
+            json.dump(self.rows, fh)
+        spu.main(['--config', self.cfg, '--owner', ME, '--path', '/trace/scratch/shen',
+                  '--catalog-file', self.catalog])
+        self.assertTrue(any(f.startswith(f'cleanup_{ME}_') and f.endswith('_dryrun.csv')
+                            for f in os.listdir(self.tmp.name)))
+
     def test_refuses_path_outside_root_and_short_age(self):
         with self.assertRaises(SystemExit):
             spu.main(['--config', self.cfg, '--owner', ME, '--path', '/etc', '--catalog-file', self.catalog])

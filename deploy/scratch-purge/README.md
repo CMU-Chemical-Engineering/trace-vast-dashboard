@@ -128,17 +128,19 @@ file and its result.
 
 ```bash
 # on trace-dev (has VMS access): save the user's stale Catalog rows
-sudo bash -c 'set -a; . /etc/scratch-purge/env; set +a; cd /tmp
+sudo bash -c 'set -a; . /etc/scratch-purge/env; set +a
   /opt/scratch-purge/scratch_purge_user.py --owner muchuan2 --path /trace/scratch/shen \
-      --dump-catalog muchuan2_rows.json'
-# copy muchuan2_rows.json to a tracevm, then there:
+      --dump-catalog /var/lib/scratch-purge/muchuan2_rows.json'
+# copy muchuan2_rows.json to a tracevm (not into a shared dir like /tmp), then there:
 sudo /usr/bin/python3.11 /opt/scratch-purge/scratch_purge_user.py --owner muchuan2 \
     --path /trace/scratch/shen --catalog-file muchuan2_rows.json            # dry run, checks disk
 sudo /usr/bin/python3.11 /opt/scratch-purge/scratch_purge_user.py --owner muchuan2 \
     --path /trace/scratch/shen --catalog-file muchuan2_rows.json --delete
 ```
 
-Deletions are logged to `state_dir/cleanup_<owner>.tsv`.
+Output goes to `state_dir` by default: the per-file CSV (`cleanup_<owner>_<timestamp>[_dryrun].csv`)
+and the deletion log (`cleanup_<owner>.tsv`). The script runs as root, so it never writes through
+a symlink or over an existing file: `--list-out` and `--dump-catalog` must be new paths.
 
 ## Testing
 

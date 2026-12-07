@@ -131,8 +131,19 @@ def _check_one(item, name, pfd, dry_run):
         item.update(status='skipped', reason=result)
 
 
+def open_new(path):
+    """Create `path` for writing; never follows a symlink or reuses an existing file (runs as root)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    return os.fdopen(fd, 'w', newline='')
+
+
+def open_append(path):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    return os.fdopen(fd, 'a')
+
+
 def write_list(path, items):
-    with open(path, 'w', newline='') as fh:
+    with open_new(path) as fh:
         w = csv.writer(fh)
         w.writerow(['status', 'path', 'owner', 'size_bytes', 'created', 'reason'])
         for i in items:
@@ -149,8 +160,8 @@ def main(argv=None):
     p.add_argument('--delete', action='store_true', help='Actually delete (default: dry run)')
     p.add_argument('--catalog-file', help='Read Catalog rows from this JSON file instead of the API')
     p.add_argument('--dump-catalog', metavar='FILE', help="Write the owner's stale Catalog rows to FILE and exit")
-    p.add_argument('--list-out', metavar='FILE', help='CSV of every file and its result '
-                   '(default: ./cleanup_<owner>_<date>.csv)')
+    p.add_argument('--list-out', metavar='FILE', help='CSV of every file and its result; must not '
+                   'exist (default: <state_dir>/cleanup_<owner>_<timestamp>.csv)')
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 
@@ -167,6 +178,7 @@ def main(argv=None):
         p.error('--days below 30 is shorter than the scratch policy; refusing')
     max_age = timedelta(days=days)
     now = datetime.now(timezone.utc)
+    state_dir = cfg.get('purge', 'state_dir', fallback='/var/lib/scratch-purge')
 
     if args.catalog_file:
         with open(args.catalog_file) as fh:
@@ -178,7 +190,7 @@ def main(argv=None):
 
     if args.dump_catalog:
         keep = [r for r in rows if is_owner(r, args.owner, uid)]
-        with open(args.dump_catalog, 'w') as fh:
+        with open_new(args.dump_catalog) as fh:
             json.dump(keep, fh)
         log.info('Wrote %d rows for %s to %s', len(keep), args.owner, args.dump_catalog)
         return 0
@@ -199,13 +211,14 @@ def main(argv=None):
     else:
         if not os.path.isdir(local_root):
             raise SystemExit(f'local_root {local_root} is not a directory (mount missing?)')
-        log_path = os.path.join(cfg.get('purge', 'state_dir', fallback='.'), f'cleanup_{args.owner}.tsv')
-        with open(log_path if not dry_run else os.devnull, 'a') as log_fh:
+        log_path = os.path.join(state_dir, f'cleanup_{args.owner}.tsv')
+        with (open_append(log_path) if not dry_run else open(os.devnull, 'a')) as log_fh:
             stats = check_and_delete(items, catalog_root, local_root, dry_run, log_fh)
         if not dry_run:
             log.info('Deletion log: %s', log_path)
 
-    out = args.list_out or f"cleanup_{args.owner}_{now.strftime('%Y-%m-%d')}.csv"
+    out = args.list_out or os.path.join(
+        state_dir, f"cleanup_{args.owner}_{now.strftime('%Y%m%dT%H%M%SZ')}{'_dryrun' if dry_run else ''}.csv")
     write_list(out, items)
     log.info('%s: %s', 'DRY RUN' if dry_run else 'DELETE',
              {k: (sp.fmt_bytes(v) if k.endswith('_bytes') else v) for k, v in sorted(stats.items())})
