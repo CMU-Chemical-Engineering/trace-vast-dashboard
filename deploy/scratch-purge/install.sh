@@ -53,6 +53,7 @@ ok "$($PY -m unittest discover -s "$HERE/tests" 2>&1 | grep '^Ran')"
 echo "== files"
 install -d -m 755 "$APP"
 install -m 755 "$HERE/scratch_purge.py" "$APP/scratch_purge.py"
+install -m 755 "$HERE/scratch_purge_user.py" "$APP/scratch_purge_user.py"
 install -m 644 "$HERE/VERSION" "$APP/VERSION" 2>/dev/null || true
 ok "$APP/scratch_purge.py"
 

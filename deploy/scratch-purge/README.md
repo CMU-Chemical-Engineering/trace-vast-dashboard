@@ -118,6 +118,28 @@ is a summary only (totals per user, skip reasons); every file is in the CSV.
 - `/var/lib/scratch-purge/state.json`: date of the last completed run
 - `journalctl -u scratch-purge`: run logs
 
+## One user's stale files only
+
+`scratch_purge_user.py` deletes one user's files under one directory that are
+past `max_age_days`, using the same config and the same per-file safety checks,
+plus one more: the file's uid on disk must match the Catalog uid. It is a dry run
+unless you pass `--delete`, refuses `--days` below 30, and writes a CSV of every
+file and its result.
+
+```bash
+# on trace-dev (has VMS access): save the user's stale Catalog rows
+sudo bash -c 'set -a; . /etc/scratch-purge/env; set +a; cd /tmp
+  /opt/scratch-purge/scratch_purge_user.py --owner muchuan2 --path /trace/scratch/shen \
+      --dump-catalog muchuan2_rows.json'
+# copy muchuan2_rows.json to a tracevm, then there:
+sudo /usr/bin/python3.11 /opt/scratch-purge/scratch_purge_user.py --owner muchuan2 \
+    --path /trace/scratch/shen --catalog-file muchuan2_rows.json            # dry run, checks disk
+sudo /usr/bin/python3.11 /opt/scratch-purge/scratch_purge_user.py --owner muchuan2 \
+    --path /trace/scratch/shen --catalog-file muchuan2_rows.json --delete
+```
+
+Deletions are logged to `state_dir/cleanup_<owner>.tsv`.
+
 ## Testing
 
 ```bash
