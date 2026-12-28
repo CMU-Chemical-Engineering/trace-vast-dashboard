@@ -1,0 +1,17 @@
+[Unit]
+Description=VAST Quota Config Monitor - Auto-reload on config changes
+After=httpd.service
+Wants=httpd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bash /opt/vast-quota-web/scripts/config-monitor.sh
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+User=root
+WorkingDirectory=/opt/vast-quota-web
+
+[Install]
+WantedBy=multi-user.target
