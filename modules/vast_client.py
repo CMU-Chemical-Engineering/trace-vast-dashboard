@@ -1,5 +1,5 @@
 """VAST API client wrapper"""
-from modules.grouper_client import get_grouper_group
+from modules.grouper_client import get_grouper_group, GrouperUnavailable
 from modules.formatting import format_bytes
 import config
 import json
@@ -613,6 +613,8 @@ def get_quota_for_user(andrew_id):
 
         return quota
 
+    except GrouperUnavailable:
+        raise  # not "no quota": the caller must show an outage, not a missing quota
     except Exception as e:
         print(f"Error fetching quota for user '{andrew_id}': {e}")
         import traceback

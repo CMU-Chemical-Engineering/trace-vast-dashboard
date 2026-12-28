@@ -4,7 +4,7 @@ sys.path.insert(0, '/opt/vast-quota-web')
 
 from flask import Flask, render_template, request, redirect, url_for, abort
 from modules.auth import get_current_user, login_required
-from modules.grouper_client import user_in_grouper_group
+from modules.grouper_client import user_in_grouper_group, GrouperUnavailable
 # Pages read quota data from the collector's file (scripts/collect_quotas.py), not VAST directly
 from modules.quota_store import (get_quota_for_user, get_scratch_quota, get_all_quotas,
                                  get_quota_by_id, snapshot_info)
@@ -83,14 +83,22 @@ _NAV_ADMIN_CACHE = {}       # user -> (checked_at, is_admin); only decides which
 _NAV_ADMIN_TTL = 300
 
 
-def _check_admin_access(user):
-    """Return True if user is in the configured admin Grouper group. Uncached: used for access checks."""
+def _admin_status(user):
+    """True/False from Grouper, or None if Grouper could not be asked (already logged by grouper_client)."""
     if not user:
         return False
     group = config.get('grouper', 'admin_group', '')
     if not group:
         return False
-    return user_in_grouper_group(user, group)
+    try:
+        return user_in_grouper_group(user, group)
+    except GrouperUnavailable:
+        return None
+
+
+def _check_admin_access(user):
+    """True only if Grouper confirms admin membership. Grouper down = no admin access (fail closed)."""
+    return _admin_status(user) is True
 
 
 def _nav_is_admin(user):
@@ -98,9 +106,11 @@ def _nav_is_admin(user):
     hit = _NAV_ADMIN_CACHE.get(user)
     if hit and time.time() - hit[0] < _NAV_ADMIN_TTL:
         return hit[1]
-    ok = bool(_check_admin_access(user))
-    _NAV_ADMIN_CACHE[user] = (time.time(), ok)
-    return ok
+    status = _admin_status(user)
+    if status is None:
+        return False  # Grouper down: hide the menu, and don't cache the failure
+    _NAV_ADMIN_CACHE[user] = (time.time(), status)
+    return status
 
 
 @app.context_processor
@@ -218,7 +228,15 @@ def dashboard():
         logger.info(f"Fetching quota for user: {user}")
 
     # Get quota for user
-    quota = get_quota_for_user(user)
+    try:
+        quota = get_quota_for_user(user)
+    except GrouperUnavailable:
+        # Details are in the log (grouper_client); users get a generic message only
+        logger.warning("Dashboard for %s unavailable: Grouper lookup failed", user)
+        return render_template('error.html',
+                             error_message="The group membership service is temporarily unavailable. "
+                                           "Please try again in a few minutes.",
+                             show_back_button=False)
 
     if app.debug and quota:
         import json

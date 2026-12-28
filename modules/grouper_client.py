@@ -1,7 +1,18 @@
 """Grouper WS REST API client for group membership lookups"""
+import logging
 import os
 import requests
 import config
+
+logger = logging.getLogger(__name__)
+
+
+class GrouperUnavailable(Exception):
+    """Grouper could not be queried (config, network, or HTTP error).
+
+    Distinct from "no groups found": callers must not treat this as an empty answer.
+    The full error is logged here; keep it out of user-facing messages.
+    """
 
 
 def _get_auth():
@@ -14,15 +25,14 @@ def _get_auth():
 
 def get_grouper_group(andrew_id):
     """
-    Return the leaf group names under the configured Grouper stem that the
-    given user belongs to.
-
-    Args:
-        andrew_id: Andrew ID to query (e.g. 'rwalsh')
+    Return the TRACE group name (leaf of the configured stem) for the user.
 
     Returns:
-        list[str]: Leaf group names (e.g. ['wec_faculty', 'wec_staff']).
-                   Returns an empty list on error or if the user has no groups.
+        str: the leaf group name, e.g. 'acmegroup'
+        None: the user is in no group under the stem
+
+    Raises:
+        GrouperUnavailable: Grouper could not be queried
     """
     try:
         base_url = config.get(
@@ -49,29 +59,18 @@ def get_grouper_group(andrew_id):
 
         data = response.json()
         ws_groups = data.get('WsGetGroupsLiteResult', {}).get('wsGroups', [])
-        print(f"ws-groups {ws_groups}")
+        logger.debug("Grouper groups for %s: %s", andrew_id, ws_groups)
 
-        if not ws_groups:
-            return None
-
-        for g in ws_groups:
+        for g in ws_groups or []:
             display_name = g.get('displayName', '')
-        
-            # Look for XRAS trace_groups
             if display_name.startswith('Apps:XRAS:trace_groups:'):
                 return display_name.split(':')[-1]
 
         return None
 
-    except ValueError as e:
-        print(f"Grouper config error: {e}")
-        return []
-    except requests.HTTPError as e:
-        print(f"Grouper API HTTP error for '{andrew_id}': {e}")
-        return []
     except Exception as e:
-        print(f"Error fetching Grouper groups for '{andrew_id}': {e}")
-        return []
+        logger.error("Grouper lookup failed for user %r: %s", andrew_id, e, exc_info=True)
+        raise GrouperUnavailable(str(e)) from e
 
 
 def user_in_grouper_group(andrew_id, group_name):
@@ -84,7 +83,11 @@ def user_in_grouper_group(andrew_id, group_name):
                     (e.g. 'Community:Department:ChemE:admins')
 
     Returns:
-        bool: True if the user is a member, False otherwise
+        bool: True if the user is a member, False if Grouper confirms they are not
+
+    Raises:
+        GrouperUnavailable: Grouper could not be queried. Callers deciding access
+        must treat this as "no access", never as "member".
     """
     try:
         base_url = config.get(
@@ -111,12 +114,7 @@ def user_in_grouper_group(andrew_id, group_name):
 
         return False
 
-    except ValueError as e:
-        print(f"[grouper] config error checking membership for '{andrew_id}': {e}")
-        return False
-    except requests.HTTPError as e:
-        print(f"[grouper] HTTP error checking membership for '{andrew_id}': {e}")
-        return False
     except Exception as e:
-        print(f"[grouper] error checking membership for '{andrew_id}' in '{group_name}': {e}")
-        return False
+        logger.error("Grouper membership check failed for user %r in %r: %s",
+                     andrew_id, group_name, e, exc_info=True)
+        raise GrouperUnavailable(str(e)) from e
