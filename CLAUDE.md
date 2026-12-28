@@ -1,6 +1,6 @@
 ## GitHub Account
-**ALWAYS** use **checomp** for all projects:
-- SSH: `git@github.com:checomp/trace-vast-dashboard.git`
+**ALWAYS** use **CMU-Chemical-Engineering** for this project:
+- SSH: `git@github.com:CMU-Chemical-Engineering/trace-vast-dashboard.git`
 - If the repo doesn't exist, create it. 
 
 ## library APIs or recent changes:
